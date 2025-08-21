@@ -1,0 +1,95 @@
+import { OpenAI } from 'openai';
+import { SYSTEM_PROMPT } from './prompts.js';
+import { FAQS } from './faqs.js';
+
+const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+
+export function makeLLM(handlers) {
+  const state = { started: false };
+  const convo = [];
+
+  const say = async (text) => handlers.onSay && handlers.onSay(text);
+  const hang = () => handlers.onHangup && handlers.onHangup();
+  const lead = (fields) => handlers.onLead && handlers.onLead(fields);
+  const sendSMS = (to) => handlers.onSendSMS && handlers.onSendSMS(to);
+
+  const run = async (userText) => {
+    convo.push({ role: 'user', content: userText });
+    const toolSpec = [
+      {
+        type: 'function',
+        function: {
+          name: 'lead_capture',
+          description: 'Capture lead fields',
+          parameters: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' },
+              email: { type: 'string' },
+              company: { type: 'string' },
+              volume: { type: 'string' },
+              tool: { type: 'string' },
+              phone: { type: 'string' },
+              intent: { type: 'string', enum: ['bookkeeping', 'catchup', 'both'] }
+            }, additionalProperties: false
+          }
+        }
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'send_booking_sms',
+          description: 'Send SMS with booking link to the caller phone number',
+          parameters: { type: 'object', properties: { to: { type: 'string' } }, required: ['to'] }
+        }
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'hang_up',
+          description: 'Politely end spam/sales calls',
+          parameters: { type: 'object', properties: {} }
+        }
+      }
+    ];
+
+    const res = await openai.chat.completions.create({
+      model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
+      temperature: Number(process.env.OPENAI_TEMPERATURE || 0.5),
+      messages: [
+        { role: 'system', content: SYSTEM_PROMPT(FAQS) },
+        ...convo
+      ],
+      tools: toolSpec,
+      tool_choice: 'auto'
+    });
+
+    const msg = res.choices[0].message;
+    if (msg.tool_calls && msg.tool_calls.length) {
+      for (const call of msg.tool_calls) {
+        if (call.function.name === 'lead_capture') {
+          try { lead(JSON.parse(call.function.arguments)); } catch {}
+        }
+        if (call.function.name === 'send_booking_sms') {
+          try { const { to } = JSON.parse(call.function.arguments); sendSMS(to); } catch {}
+        }
+        if (call.function.name === 'hang_up') {
+          await say('Thanks, we’re not interested. Please remove us from your list. Goodbye.');
+          return hang();
+        }
+      }
+    }
+
+    const text = msg.content?.trim();
+    if (text) await say(text);
+  };
+
+  return {
+    start: async () => {
+      if (state.started) return;
+      state.started = true;
+      await say('Hello, thank you for calling My Bookkeeping Pro dot com. I’m Morgan. May I have your name, please?');
+    },
+    hear: run
+  };
+}
