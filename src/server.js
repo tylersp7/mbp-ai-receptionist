@@ -4,10 +4,12 @@ import http from 'http';
 import { WebSocketServer } from 'ws';
 import twilioWebhook from './twilioWebhook.js';
 import { makeMediaSocket } from './mediaSocket.js';
+import twilioSay from './twilioSay.js';
 
 const app = express();
 app.use(express.urlencoded({ extended: true }));
 app.use(express.json());
+app.post('/twilio/say', twilioSay);
 
 app.get('/health', (_req, res) => res.status(200).send('ok'));
 app.post('/twilio/voice', twilioWebhook);

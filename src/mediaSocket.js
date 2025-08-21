@@ -1,11 +1,13 @@
-import { createClient, LiveTranscriptionEvents } from '@deepgram/sdk';
-import { OpenAI } from 'openai';
+import { createClient, LiveTranscriptionEvents } from '@deepgram/sdk';	
 import { makeLLM } from './llm.js';
 import { sendEmail } from './sendEmailGmail.js';
 import { sendSMS } from './sms.js';
+import twilio from 'twilio';
+import { enqueueSay } from './session.js';
 
 const deepgram = createClient(process.env.DEEPGRAM_API_KEY);
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+const twilioClient = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
+ 
 
 export function makeMediaSocket(ws) {
   let callId = null;
@@ -25,7 +27,7 @@ export function makeMediaSocket(ws) {
 
   // LLM brain
   const llm = makeLLM({
-    onSay: async (text) => await speakText(ws, text),
+    onSay: async (text) => await speakText(text),
     onHangup: () => safeClose(ws),
     onLead: (fields) => Object.assign(lead, fields),
     onSendSMS: async (to) => {
@@ -35,14 +37,13 @@ export function makeMediaSocket(ws) {
     }
   });
 
+  // Deepgram v3 events
   dg.on(LiveTranscriptionEvents.Open, () => {
     console.log('Deepgram: open');
-    // Send keepalives so long calls don’t time out
     keepAlive = setInterval(() => {
-      if (dg.getReadyState && dg.getReadyState() === 1) dg.keepAlive();
+      try { if (dg.getReadyState && dg.getReadyState() === 1) dg.keepAlive(); } catch {}
     }, 8000);
   });
-
   dg.on(LiveTranscriptionEvents.Transcript, (msg) => {
     const alt = msg.channel?.alternatives?.[0];
     const text = alt?.transcript?.trim();
@@ -50,9 +51,9 @@ export function makeMediaSocket(ws) {
     transcript.push({ from: 'caller', text, final: msg.speech_final });
     if (msg.speech_final) llm.hear(text);
   });
-
   dg.on(LiveTranscriptionEvents.Error, (e) => console.error('Deepgram error', e));
-  dg.on(LiveTranscriptionEvents.Close, () => clearInterval(keepAlive));
+  dg.on(LiveTranscriptionEvents.Close, () => { try { clearInterval(keepAlive); } catch {} });
+ 
 
   ws.on('message', async (msg) => {
     try {
@@ -94,22 +95,17 @@ export function makeMediaSocket(ws) {
   };
 }
 
-async function speakText(ws, text) {
-  if (ws.readyState !== ws.OPEN) return;
-  const openai = new (await import('openai')).OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-  const speech = await openai.audio.speech.create({
-    model: 'gpt-4o-mini-tts',
-    voice: process.env.OPENAI_TTS_VOICE || 'sage',
-    input: text,
-    format: 'mulaw',
-    sample_rate: 8000
-  });
-  const reader = speech.body.getReader();
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    const b64 = Buffer.from(value).toString('base64');
-    ws.send(JSON.stringify({ event: 'media', media: { payload: b64 } }));
+// Speak by redirecting the live call to a TwiML endpoint that <Say>s then re-opens the stream
+async function speakText(text) {
+  if (!callId) return;
+  enqueueSay(callId, text);
+  try {
+    await twilioClient.calls(callId).update({
+      method: 'POST',
+      url: `${process.env.PUBLIC_BASE_URL}/twilio/say?sid=${encodeURIComponent(callId)}`
+    });
+  } catch (e) {
+    console.error('Twilio redirect error', e);
   }
 }
 
