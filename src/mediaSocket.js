@@ -3,7 +3,7 @@ import { makeLLM } from './llm.js';
 import { sendEmail } from './sendEmailGmail.js';
 import { sendSMS } from './sms.js';
 import twilio from 'twilio';
-import { enqueueSay } from './session.js';
+import { enqueueSay, hasGreeted, setGreeted } from './session.js';
 
 const deepgram = createClient(process.env.DEEPGRAM_API_KEY);
 const twilioClient = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
@@ -83,7 +83,13 @@ export function makeMediaSocket(ws) {
         case 'start':
           callId = json.start?.callSid;
           console.log('[Twilio start]', callId);
-          llm.start();
+          // Greet only once per call, not on every stream reconnect
+          if (!hasGreeted(callId)) {
+            setGreeted(callId);
+            await speakText('Hello, thank you for calling My Bookkeeping Pro dot com. I’m Morgan. May I have your name, please?');
+          } else {
+            console.log('[Resume] stream re-opened; no greeting');
+          }
           break;
         case 'media': {
           // Base64 μ-law@8kHz → raw bytes to Deepgram v3
