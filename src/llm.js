@@ -74,21 +74,28 @@ export function makeLLM(handlers) {
           try { const { to } = JSON.parse(call.function.arguments); sendSMS(to); } catch {}
         }
         if (call.function.name === 'hang_up') {
-          await say('Thanks, we’re not interested. Please remove us from your list. Goodbye.');
+          const line = 'Thanks, we’re not interested. Please remove us from your list. Goodbye.';
+          convo.push({ role: 'assistant', content: line });
+          await say(line);
           return hang();
         }
       }
     }
 
     const text = msg.content?.trim();
-    if (text) await say(text);
+    if (text) {
+      convo.push({ role: 'assistant', content: text });
+      await say(text);
+    }
   };
 
   return {
     start: async () => {
       if (state.started) return;
       state.started = true;
-      await say('Hello, thank you for calling My Bookkeeping Pro dot com. I’m Morgan. May I have your name, please?');
+      const greeting = 'Hello, thank you for calling My Bookkeeping Pro dot com. I’m Morgan. May I have your name, please?';
+      convo.push({ role: 'assistant', content: greeting });
+      await say(greeting);
     },
     hear: run
   };
