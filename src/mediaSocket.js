@@ -1,10 +1,10 @@
-import { Deepgram } from '@deepgram/sdk';
+import { createClient, LiveTranscriptionEvents } from '@deepgram/sdk';
 import { OpenAI } from 'openai';
 import { makeLLM } from './llm.js';
 import { sendEmail } from './sendEmailGmail.js';
 import { sendSMS } from './sms.js';
 
-const deepgram = new Deepgram(process.env.DEEPGRAM_API_KEY);
+const deepgram = createClient(process.env.DEEPGRAM_API_KEY);
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
 export function makeMediaSocket(ws) {
@@ -12,13 +12,14 @@ export function makeMediaSocket(ws) {
   let transcript = [];
   let lead = { name: null, email: null, company: null, volume: null, tool: null, phone: null, intent: null };
   let closed = false;
+  let keepAlive; // Deepgram v3: keep-alive during long silences
 
-  // Open Deepgram streaming
+  // Open a Deepgram live connection
   const dg = deepgram.listen.live({
     model: 'nova-3',
     punctuate: true,
     interim_results: true,
-    encoding: 'mulaw',
+    encoding: 'mulaw',     // Twilio sends mu-law 8 kHz
     sample_rate: 8000
   });
 
@@ -34,18 +35,24 @@ export function makeMediaSocket(ws) {
     }
   });
 
-  // Receive ASR → LLM
-  dg.addListener('transcriptReceived', (dgMessage) => {
-    const alt = dgMessage.channel?.alternatives?.[0];
-    if (!alt) return;
-    const text = alt.transcript?.trim();
-    if (!text) return;
-    const isFinal = dgMessage.is_final;
-    transcript.push({ from: 'caller', text, final: isFinal });
-    if (isFinal) llm.hear(text);
+  dg.on(LiveTranscriptionEvents.Open, () => {
+    console.log('Deepgram: open');
+    // Send keepalives so long calls don’t time out
+    keepAlive = setInterval(() => {
+      if (dg.getReadyState && dg.getReadyState() === 1) dg.keepAlive();
+    }, 8000);
   });
 
-  dg.addListener('error', (e) => console.error('Deepgram error', e));
+  dg.on(LiveTranscriptionEvents.Transcript, (msg) => {
+    const alt = msg.channel?.alternatives?.[0];
+    const text = alt?.transcript?.trim();
+    if (!text) return;
+    transcript.push({ from: 'caller', text, final: msg.speech_final });
+    if (msg.speech_final) llm.hear(text);
+  });
+
+  dg.on(LiveTranscriptionEvents.Error, (e) => console.error('Deepgram error', e));
+  dg.on(LiveTranscriptionEvents.Close, () => clearInterval(keepAlive));
 
   ws.on('message', async (msg) => {
     try {
@@ -57,8 +64,10 @@ export function makeMediaSocket(ws) {
           llm.start();
           break;
         case 'media':
-          const audioB64 = json.media.payload;
-          dg.send({ type: 'AddAudio', audio: audioB64 });
+           // Twilio payload is base64 μ-law@8kHz → decode to raw bytes for Deepgram v3
+           const audioB64 = json.media.payload;
+           const audioBuf = Buffer.from(audioB64, 'base64');
+           dg.send(audioBuf);
           break;
         case 'stop':
         default:
@@ -72,14 +81,16 @@ export function makeMediaSocket(ws) {
   ws.on('close', async () => {
     if (closed) return;
     closed = true;
-    try { dg.finish(); } catch {}
+    try { dg.finish && dg.finish(); } catch {}
+    try { clearInterval(keepAlive); } catch {}
     await sendSummaryEmail({ callId, transcript, lead });
   });
 
   return () => {
     if (closed) return;
     closed = true;
-    try { dg.finish(); } catch {}
+    try { dg.finish && dg.finish(); } catch {}
+    try { clearInterval(keepAlive); } catch {}
   };
 }
 
