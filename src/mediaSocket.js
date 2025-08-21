@@ -128,5 +128,18 @@ async function safeClose(ws) {
 async function sendSummaryEmail({ callId, transcript, lead }) {
   const { buildSummaryText, successPassFail } = await import('./prompts.js');
   const fullText = transcript.map(t => `${t.from}: ${t.text}`).join('\n');
-  const summary = await buildSummaryText(fullText, lea
-
+  const summary = await buildSummaryText(fullText, lead);
+  const pass = await successPassFail(fullText, lead);
+  const subject = `AI Receptionist — ${lead?.name || 'Unknown'} — ${pass ? 'PASS' : 'NEEDS REVIEW'} (${callId || ''})`;
+  const html = `
+  <h2>Call Summary (${pass ? 'PASS' : 'NEEDS REVIEW'})</h2>
+  <pre style="white-space:pre-wrap">${summary}</pre>
+  <hr/>
+  <h3>Lead</h3>
+  <pre style="white-space:pre-wrap">${JSON.stringify(lead, null, 2)}</pre>
+  <hr/>
+  <h3>Transcript</h3>
+  <pre style="white-space:pre-wrap">${fullText}</pre>
+  `;
+  await sendEmail({ subject, html });
+}
