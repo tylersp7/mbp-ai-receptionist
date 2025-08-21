@@ -3,7 +3,7 @@ import { makeLLM } from './llm.js';
 import { sendEmail } from './sendEmailGmail.js';
 import { sendSMS } from './sms.js';
 import twilio from 'twilio';
-import { enqueueSay, hasGreeted, setGreeted } from './session.js';
+import { enqueueSay, hasGreeted, setGreeted, convoRef, cancelSummary, scheduleSummary } from './session.js';
 
 const deepgram = createClient(process.env.DEEPGRAM_API_KEY);
 const twilioClient = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
@@ -28,13 +28,24 @@ export function makeMediaSocket(ws) {
   const llm = makeLLM({
     onSay: async (text) => await speakText(text),
     onHangup: () => safeClose(ws),
+    onRequestHangup: async () => {
+      if (!callId) return;
+      try {
+        await twilioClient.calls(callId).update({
+          method: 'POST',
+          url: `${process.env.PUBLIC_BASE_URL}/twilio/hangup`
+        });
+      } catch (e) {
+        console.error('Twilio hangup redirect error', e);
+      }
+    },
     onLead: (fields) => Object.assign(lead, fields),
     onSendSMS: async (to) => {
       if (!to) return;
       const url = process.env.BOOKING_URL || 'https://mybookkeepingpro.com/contact/';
       await sendSMS({ to, body: `Thanks for calling My Bookkeeping Pro! Book a time here: ${url}` });
     }
-  });
+  }, { convoRef: null /* set after we know callId */ });
 
   // Speak by redirecting the live call to TwiML /twilio/say (turn-based)
   async function speakText(text) {
@@ -83,6 +94,20 @@ export function makeMediaSocket(ws) {
       case 'start':
         callId = json.start?.callSid;
         console.log('[Twilio start]', callId);
+          // bind shared convo now that we have callId
+          if (!llm._bound) {
+            llm._bound = true;
+            // swap llm convo reference to shared session array
+            // (llm uses the array we pass; we replace its internal reference)
+            const sConvo = convoRef(callId);
+            if (llm.__setConvo) llm.__setConvo(sConvo);
+            // push a no-op system marker to keep reference alive
+            if (Array.isArray(sConvo)) { /* ok */ }
+            // eslint-disable-next-line no-underscore-dangle
+            if (llm.__setConvo) llm.__setConvo(sConvo);
+          }
+          // cancel any pending summary (we're reconnecting)
+          cancelSummary(callId);        
         if (!hasGreeted(callId)) {
           setGreeted(callId);
           await llm.start();      // speak + record the greeting in convo
@@ -113,7 +138,13 @@ export function makeMediaSocket(ws) {
     closed = true;
     try { dg.finish && dg.finish(); } catch {}
     try { clearInterval(keepAlive); } catch {}
-    await sendSummaryEmail({ callId, transcript, lead });
+    // Don't send summary immediately — allow reconnect after <Say>
+    if (callId) {
+      scheduleSummary(callId, async () => {
+        try { await sendSummaryEmail({ callId, transcript, lead }); }
+        catch (e) { console.error('[sendSummaryEmail] deferred error', e); }
+      }, 5000);
+    }
   });
 
   // Return cleanup fn for server.js

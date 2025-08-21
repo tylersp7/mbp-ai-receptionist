@@ -4,12 +4,14 @@ import { FAQS } from './faqs.js';
 
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
-export function makeLLM(handlers) {
+export function makeLLM(handlers, options = {}) {
   const state = { started: false };
-  const convo = [];
+  // Use shared convo ref from session so it survives stream reconnects
+  let convo = options.convoRef || [];
 
   const say = async (text) => handlers.onSay && handlers.onSay(text);
   const hang = () => handlers.onHangup && handlers.onHangup();
+  const requestHangup = () => handlers.onRequestHangup && handlers.onRequestHangup();
   const lead = (fields) => handlers.onLead && handlers.onLead(fields);
   const sendSMS = (to) => handlers.onSendSMS && handlers.onSendSMS(to);
 
@@ -77,6 +79,7 @@ export function makeLLM(handlers) {
           const line = 'Thanks, we’re not interested. Please remove us from your list. Goodbye.';
           convo.push({ role: 'assistant', content: line });
           await say(line);
+          requestHangup();
           return hang();
         }
       }
@@ -88,6 +91,15 @@ export function makeLLM(handlers) {
       await say(text);
     }
   };
+  
+  // allow swapping the convo reference after construction
+  function __setConvo(ref) {
+    if (Array.isArray(ref) && ref !== convo) {
+      // move any existing history into the shared ref, then rebind
+      if (convo.length) ref.push(...convo);
+      convo = ref;
+    }
+  }
 
   return {
     start: async () => {
@@ -97,6 +109,7 @@ export function makeLLM(handlers) {
       convo.push({ role: 'assistant', content: greeting });
       await say(greeting);
     },
-    hear: run
+    hear: run,
+    __setConvo
   };
 }
