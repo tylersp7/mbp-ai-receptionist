@@ -179,12 +179,18 @@ export function makeMediaSocket(ws) {
     },
     onHangup: () => safeClose(ws),
     onLead: (fields) => {
+      console.log('[Debug] onLead received fields:', fields);
+      console.log('[Debug] current lead before update:', { ...lead });
       // Merge fields instead of replacing to prevent data loss
       Object.keys(fields).forEach(key => {
         const value = fields[key];
         // Only update if we have a non-empty value and it's not overwriting existing data with null/empty
-        if (value !== null && value !== undefined && String(value).trim() !== '') {
+        if (value !== null && value !== undefined && String(value).trim() !== '' && String(value).trim() !== '###-###-####') {
+          const oldValue = lead[key];
           lead[key] = String(value).trim();
+          console.log(`[Debug] Updated ${key}: "${oldValue}" -> "${lead[key]}"`);
+        } else {
+          console.log(`[Debug] Skipped ${key}: invalid value "${value}"`);
         }
       });
       console.log('[Lead updated]', lead);
@@ -332,9 +338,12 @@ export function makeMediaSocket(ws) {
     try { clearInterval(keepAlive); } catch {}
 
     if (callId && !wasSummarySent(callId)) {
+      // Create a deep copy of lead data to prevent reference issues
+      const leadSnapshot = { ...lead };
+      console.log('[Debug] Creating lead snapshot for email:', leadSnapshot);
       scheduleSummary(callId, async () => {
         try {
-          await sendSummaryEmail({ callId, transcript: sTranscript || [], lead });
+          await sendSummaryEmail({ callId, transcript: sTranscript || [], lead: leadSnapshot });
           markSummarySent(callId);
         } catch (e) {
           console.error('[sendSummaryEmail] deferred error', e);

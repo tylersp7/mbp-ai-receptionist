@@ -86,18 +86,24 @@ export function makeLLM(handlers, options = {}) {
         if (call.function.name === 'lead_capture') {
           try {
             const raw = JSON.parse(call.function.arguments || '{}');
+            console.log('[Debug] lead_capture raw input:', raw);
             // only merge non-empty fields to avoid clobbering (e.g., name:null)
             const patch = {};
             for (const k of ['name','email','company','phone','intent']) {
               const v = raw?.[k];
-              if (v !== undefined && v !== null && String(v).trim() !== '') patch[k] = String(v).trim();
+              if (v !== undefined && v !== null && String(v).trim() !== '' && String(v).trim() !== '###-###-####') {
+                patch[k] = String(v).trim();
+              }
             }
+            console.log('[Debug] lead_capture filtered patch:', patch);
             if (Object.keys(patch).length) {
               lead(patch);
               Object.assign(leadState, patch);
               convo.push({ role: 'function', name: 'lead_capture', content: JSON.stringify(patch) });
             }
-          } catch {}
+          } catch (e) {
+            console.error('[Debug] lead_capture error:', e);
+          }
         }
         if (call.function.name === 'send_booking_sms') {
           try {
@@ -118,7 +124,7 @@ export function makeLLM(handlers, options = {}) {
         if (call.function.name === 'hang_up') {
           // Only end if clearly spam OR caller says they’re done OR we’ve delivered the booking link.
           const looksLikeOwnerOrSales = /\b(sales|marketing|robocall|auto(?:mated)?|press\s*1|transfer)\b/i.test(lastUserText || '');
-          const callerSaysDone = /\b(no( thanks)?|nothing else|that('s| is) all|we('re| are) good|all set|bye|goodbye|thanks,? (bye|goodbye))\b/i.test(lastUserText || '');
+          const callerSaysDone = /\b(no( thanks)?|nothing else|that('s| is) all|we('re| are) good|all set|bye|goodbye|thanks,? (bye|goodbye)|thank you)\b/i.test(lastUserText || '');
           // Require core lead info for regular calls
           const coreCaptured = !!(leadState.name && leadState.intent && leadState.email);
           const okToEnd = looksLikeOwnerOrSales || (coreCaptured && (callerSaysDone || bookingDelivered));
