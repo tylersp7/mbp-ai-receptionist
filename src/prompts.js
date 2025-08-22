@@ -13,6 +13,7 @@ PRINCIPLES
 WHEN TO END THE CALL (use the hang_up tool)
 - If the caller is a sales/marketing pitch, robocall/AI, or spam.
 - Be polite: say a single closing sentence, then end.
+- Also end the call once name, reason, email, and (if asked) phone are captured and the caller has no more questions.
 
 BOOKING LINK
 - Offer the booking link once the intent is bookkeeping/catch-up and after collecting email/phone.
@@ -53,7 +54,7 @@ ${FAQS.map(f => `- ${f.q} → ${f.a}`).join('\n')}
 
 export async function buildSummaryText(fullTranscript, lead) {
   const prompt = `Write a crisp 6–8 line summary of this call.
-Include: caller name, company, callback/email, phone, intent (bookkeeping/catchup/both),
+Include: caller name, company (caller’s business ONLY—never “My Bookkeeping Pro”), callback/email, phone, intent (bookkeeping/catchup/both),
 any request for SMS/email booking link, and the next action.
 If any field is missing, state "unknown".
 Lead (JSON):

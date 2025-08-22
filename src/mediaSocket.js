@@ -7,6 +7,9 @@ import { enqueueSay, hasGreeted, setGreeted, convoRef, cancelSummary, scheduleSu
 
 const deepgram = createClient(process.env.DEEPGRAM_API_KEY);
 const twilioClient = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
+const SUMMARY_GRACE_MS = Number(process.env.SUMMARY_GRACE_MS || 20000);  // email after last WS closes
+const REPLY_IDLE_MS   = Number(process.env.REPLY_IDLE_MS   || 15000);   // wrap-up if caller is silent
+
 
 export function makeMediaSocket(ws) {
   let callId = null;
@@ -15,6 +18,7 @@ export function makeMediaSocket(ws) {
   let closed = false;
   let keepAlive;  // Deepgram v3: keep-alive during long silences
   let callerNumber = null;
+  let replyTimer = null;
 
   // Open Deepgram live transcription (v3)
   const dg = deepgram.listen.live({
@@ -30,6 +34,8 @@ export function makeMediaSocket(ws) {
     onSay: async (text, opts) => {
       if (sTranscript) sTranscript.push({ from: 'ai', text });
       await speakText(text, opts);
+      // Start/reset "awaiting reply" timer after we speak
+      resetReplyTimer();      
     },
     onHangup: () => safeClose(ws),
     onLead: (fields) => Object.assign(lead, fields),
@@ -74,6 +80,8 @@ export function makeMediaSocket(ws) {
     const text = alt?.transcript?.trim();
     if (!text) return;
     if (msg.speech_final) {
+      // Caller replied → cancel idle wrap-up
+      clearReplyTimer();      
       if (sTranscript) sTranscript.push({ from: 'caller', text, final: true });
       llm.hear(text);
     }
@@ -90,6 +98,7 @@ export function makeMediaSocket(ws) {
       case 'start':
         callId = json.start?.callSid;
         callerNumber = json.start?.customParameters?.from || callerNumber;
+        if (callerNumber && !lead.phone) lead.phone = callerNumber;  // default phone
         console.log('[Twilio start]', callId);
         // bind shared arrays now that we have callId
         if (!sTranscript) sTranscript = transcriptRef(callId);        
@@ -102,7 +111,8 @@ export function makeMediaSocket(ws) {
           if (llm.__setConvo) llm.__setConvo(sConvo);
         }
         // cancel any pending summary (we're reconnecting)
-        cancelSummary(callId);        
+        cancelSummary(callId);
+        clearReplyTimer(); // don't auto-wrap while we're reconnecting
         if (!hasGreeted(callId)) {
           setGreeted(callId);
           await llm.start();      // speak + record the greeting in convo
@@ -142,7 +152,7 @@ export function makeMediaSocket(ws) {
         } catch (e) {
           console.error('[sendSummaryEmail] deferred error', e);
         }
-      }, 5000);
+      }, SUMMARY_GRACE_MS);
     }
   });
 
@@ -153,6 +163,24 @@ export function makeMediaSocket(ws) {
     try { dg.finish && dg.finish(); } catch {}
     try { clearInterval(keepAlive); } catch {}
   };
+}
+
+function clearReplyTimer() {
+  // safe even if null
+  try { clearTimeout(replyTimer); } catch {}
+  replyTimer = null;
+}
+
+function resetReplyTimer() {
+  clearReplyTimer();
+  replyTimer = setTimeout(async () => {
+    // No caller speech after REPLY_IDLE_MS → polite close and hang up
+    try {
+      await speakFinal('Thanks for calling. We’ll follow up shortly. Goodbye.');
+    } catch (e) {
+      console.error('[idle wrap-up] error', e);
+    }
+  }, REPLY_IDLE_MS);
 }
 
 async function safeClose(ws) {
@@ -177,4 +205,11 @@ async function sendSummaryEmail({ callId, transcript, lead }) {
   <pre style="white-space:pre-wrap">${fullText}</pre>
   `;
   await sendEmail({ subject, html });
+}
+
+// helper: speak and hang up in one step
+async function speakFinal(line) {
+  // delegate to speakText with final flag, but ensure it exists in current closure
+  // (Render uses a single module instance, so speakText is in scope above)
+  return speakText(line, { final: true });
 }
