@@ -84,12 +84,18 @@ export function makeLLM(handlers, options = {}) {
       for (const call of msg.tool_calls) {
         if (call.function.name === 'lead_capture') {
           try {
-            const data = JSON.parse(call.function.arguments || '{}');
-            // update outer lead (session/email) + our local guard state
-            lead(data);
-            Object.assign(leadState, data);
-            // reflect tool result in transcript so the model “sees” it next turn
-            convo.push({ role: 'function', name: 'lead_capture', content: JSON.stringify(data) });
+            const raw = JSON.parse(call.function.arguments || '{}');
+            // only merge non-empty fields to avoid clobbering (e.g., name:null)
+            const patch = {};
+            for (const k of ['name','email','company','phone','intent']) {
+              const v = raw?.[k];
+              if (v !== undefined && v !== null && String(v).trim() !== '') patch[k] = String(v).trim();
+            }
+            if (Object.keys(patch).length) {
+              lead(patch);
+              Object.assign(leadState, patch);
+              convo.push({ role: 'function', name: 'lead_capture', content: JSON.stringify(patch) });
+            }
           } catch {}
         }
         if (call.function.name === 'send_booking_sms') {

@@ -20,9 +20,10 @@ const deepgram = createClient(process.env.DEEPGRAM_API_KEY);
 const twilioClient = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
 
 // Tunables via env
-const SUMMARY_GRACE_MS      = Number(process.env.SUMMARY_GRACE_MS      || 20000); // wait after WS close to email summary
-const REPLY_IDLE_MS         = Number(process.env.REPLY_IDLE_MS         || 25000); // default idle window
-const REPLY_IDLE_EMAIL_MS   = Number(process.env.REPLY_IDLE_EMAIL_MS   || 60000); // extra time for spelling emails
+const SUMMARY_GRACE_MS        = Number(process.env.SUMMARY_GRACE_MS        || 20000); // wait after WS close to email summary
+const REPLY_IDLE_MS           = Number(process.env.REPLY_IDLE_MS           || 30000); // default idle window
+const REPLY_IDLE_EMAIL_MS     = Number(process.env.REPLY_IDLE_EMAIL_MS     || 70000); // extra time for spelling emails
+const REPLY_IDLE_QUESTION_MS  = Number(process.env.REPLY_IDLE_QUESTION_MS  || 45000); // longer time for any question
 
 export function makeMediaSocket(ws) {
   let callId = null;
@@ -96,10 +97,14 @@ export function makeMediaSocket(ws) {
         console.log('[onSay] drop non-final because ending=true');
         return;
       }
-      // longer grace when we ask for emails (spelling takes time)
-      const askedForEmail = /email|e-mail|spell|@|gmail|yahoo|outlook|dot\s+com/i.test(text);
+      // longer grace when we ask for emails (spelling takes time) or any question
+      const askedForEmail = /email|e-mail|spell|@|gmail|yahoo|outlook|dot\s*com/i.test(text);
+      const askedAQuestion = /\?\s*$/.test(text) || /^(what|which|when|how|who|where|may i|can i|could you)/i.test(text.trim());
       await speakText(text, opts);
-      if (!opts?.final) resetReplyTimer(askedForEmail ? REPLY_IDLE_EMAIL_MS : REPLY_IDLE_MS);
+      if (!opts?.final) {
+        const ms = askedForEmail ? REPLY_IDLE_EMAIL_MS : (askedAQuestion ? REPLY_IDLE_QUESTION_MS : REPLY_IDLE_MS);
+        resetReplyTimer(ms);
+      }
     },
     onHangup: () => safeClose(ws),
     onLead: (fields) => {
