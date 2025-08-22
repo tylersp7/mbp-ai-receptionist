@@ -3,7 +3,7 @@ export const sessions = new Map();
 export function getSession(callSid) {
   let s = sessions.get(callSid);
   if (!s) {
-    s = { sayQueue: [], greeted: false, convo: [], summaryTimer: null, summarySent: false };
+    s = { sayQueue: [], greeted: false, convo: [], transcript: [], summaryTimer: null, summarySent: false };
     sessions.set(callSid, s);
   }
   return s;
@@ -40,6 +40,10 @@ export function scheduleSummary(callSid, fn, ms = 5000) {
   const s = getSession(callSid);
   if (s.summaryTimer) clearTimeout(s.summaryTimer);
   s.summaryTimer = setTimeout(fn, ms);
+}
+
+export function transcriptRef(callSid) {
+  return getSession(callSid).transcript;
 }
 
 export function markSummarySent(callSid) {

@@ -40,8 +40,6 @@ export function makeLLM(handlers, options = {}) {
               name: { type: 'string' },
               email: { type: 'string' },
               company: { type: 'string' },
-              volume: { type: 'string' },
-              tool: { type: 'string' },
               phone: { type: 'string' },
               intent: { type: 'string', enum: ['bookkeeping', 'catchup', 'both'] }
             }, additionalProperties: false
@@ -78,13 +76,14 @@ export function makeLLM(handlers, options = {}) {
     });
 
     const msg = res.choices[0].message;
+    let didSendSMS = false;
     if (msg.tool_calls && msg.tool_calls.length) {
       for (const call of msg.tool_calls) {
         if (call.function.name === 'lead_capture') {
           try { lead(JSON.parse(call.function.arguments)); } catch {}
         }
         if (call.function.name === 'send_booking_sms') {
-          try { const { to } = JSON.parse(call.function.arguments); sendSMS(to); } catch {}
+          try { const { to } = JSON.parse(call.function.arguments); sendSMS(to); didSendSMS = true; } catch {}
         }
         if (call.function.name === 'hang_up') {
           const line = 'Thanks, we’re not interested. Please remove us from your list. Goodbye.';
@@ -95,7 +94,10 @@ export function makeLLM(handlers, options = {}) {
       }
     }
 
-    const text = enforceOneQuestion(msg.content?.trim());
+    let text = enforceOneQuestion(msg.content?.trim());
+    if (!text && didSendSMS) {
+      text = 'Just sent you the booking link by text. Is there anything else I can help you with?';
+    }
     if (text) {
       convo.push({ role: 'assistant', content: text });
       await say(text);

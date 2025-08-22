@@ -3,17 +3,18 @@ import { makeLLM } from './llm.js';
 import { sendEmail } from './sendEmailGmail.js';
 import { sendSMS } from './sms.js';
 import twilio from 'twilio';
-import { enqueueSay, hasGreeted, setGreeted, convoRef, cancelSummary, scheduleSummary, wasSummarySent, markSummarySent } from './session.js';
+import { enqueueSay, hasGreeted, setGreeted, convoRef, cancelSummary, scheduleSummary, wasSummarySent, markSummarySent, transcriptRef } from './session.js';
 
 const deepgram = createClient(process.env.DEEPGRAM_API_KEY);
 const twilioClient = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
 
 export function makeMediaSocket(ws) {
   let callId = null;
-  let transcript = [];
+  let sTranscript = null;      // shared transcript (per CallSid)
   let lead = { name: null, email: null, company: null, volume: null, tool: null, phone: null, intent: null };
   let closed = false;
   let keepAlive;  // Deepgram v3: keep-alive during long silences
+  let callerNumber = null;
 
   // Open Deepgram live transcription (v3)
   const dg = deepgram.listen.live({
@@ -26,24 +27,17 @@ export function makeMediaSocket(ws) {
 
   // LLM brain
   const llm = makeLLM({
-    onSay: async (text) => await speakText(text),
-    onHangup: () => safeClose(ws),
-    onRequestHangup: async () => {
-      if (!callId) return;
-      try {
-        await twilioClient.calls(callId).update({
-          method: 'POST',
-          url: `${process.env.PUBLIC_BASE_URL}/twilio/hangup`
-        });
-      } catch (e) {
-        console.error('Twilio hangup redirect error', e);
-      }
+    onSay: async (text, opts) => {
+      if (sTranscript) sTranscript.push({ from: 'ai', text });
+      await speakText(text, opts);
     },
+    onHangup: () => safeClose(ws),
     onLead: (fields) => Object.assign(lead, fields),
     onSendSMS: async (to) => {
-      if (!to) return;
+      const dest = to || callerNumber;
+      if (!dest) { console.warn('[SMS] missing destination number'); return; }
       const url = process.env.BOOKING_URL || 'https://mybookkeepingpro.com/contact/';
-      await sendSMS({ to, body: `Thanks for calling My Bookkeeping Pro! Book a time here: ${url}` });
+      await sendSMS({ to: dest, body: `Thanks for calling My Bookkeeping Pro! Book a time here: ${url}` });
     }
   }, { convoRef: null /* set after we know callId */ });
 
@@ -79,8 +73,10 @@ export function makeMediaSocket(ws) {
     const alt = msg.channel?.alternatives?.[0];
     const text = alt?.transcript?.trim();
     if (!text) return;
-    transcript.push({ from: 'caller', text, final: msg.speech_final });
-    if (msg.speech_final) llm.hear(text);
+    if (msg.speech_final) {
+      if (sTranscript) sTranscript.push({ from: 'caller', text, final: true });
+      llm.hear(text);
+    }
   });
 
   dg.on(LiveTranscriptionEvents.Error, (e) => console.error('Deepgram error', e));
@@ -93,22 +89,20 @@ export function makeMediaSocket(ws) {
       switch (json.event) {
       case 'start':
         callId = json.start?.callSid;
+        callerNumber = json.start?.customParameters?.from || callerNumber;
         console.log('[Twilio start]', callId);
-        cancelSummary(callId); // we’re not done; stream just reopened
-          // bind shared convo now that we have callId
-          if (!llm._bound) {
-            llm._bound = true;
-            // swap llm convo reference to shared session array
-            // (llm uses the array we pass; we replace its internal reference)
-            const sConvo = convoRef(callId);
-            if (llm.__setConvo) llm.__setConvo(sConvo);
-            // push a no-op system marker to keep reference alive
-            if (Array.isArray(sConvo)) { /* ok */ }
-            // eslint-disable-next-line no-underscore-dangle
-            if (llm.__setConvo) llm.__setConvo(sConvo);
-          }
-          // cancel any pending summary (we're reconnecting)
-          cancelSummary(callId);        
+        // bind shared arrays now that we have callId
+        if (!sTranscript) sTranscript = transcriptRef(callId);        
+        // bind shared convo now that we have callId
+        if (!llm._bound) {
+          llm._bound = true;
+          // swap llm convo reference to shared session array
+          // (llm uses the array we pass; we replace its internal reference)
+          const sConvo = convoRef(callId);
+          if (llm.__setConvo) llm.__setConvo(sConvo);
+        }
+        // cancel any pending summary (we're reconnecting)
+        cancelSummary(callId);        
         if (!hasGreeted(callId)) {
           setGreeted(callId);
           await llm.start();      // speak + record the greeting in convo
@@ -139,11 +133,11 @@ export function makeMediaSocket(ws) {
     closed = true;
     try { dg.finish && dg.finish(); } catch {}
     try { clearInterval(keepAlive); } catch {}
-    // allow a few seconds to see if Twilio reconnects the stream for next turn
+    // allow a few seconds to see if Twilio reconnects; then send once
     if (callId && !wasSummarySent(callId)) {
       scheduleSummary(callId, async () => {
         try {
-          await sendSummaryEmail({ callId, transcript, lead });
+          await sendSummaryEmail({ callId, transcript: sTranscript || [], lead });
           markSummarySent(callId);
         } catch (e) {
           console.error('[sendSummaryEmail] deferred error', e);
@@ -168,7 +162,7 @@ async function safeClose(ws) {
 
 async function sendSummaryEmail({ callId, transcript, lead }) {
   const { buildSummaryText, successPassFail } = await import('./prompts.js');
-  const fullText = transcript.map(t => `${t.from}: ${t.text}`).join('\n');
+  const fullText = (transcript || []).map(t => `${t.from}: ${t.text}`).join('\n');
   const summary = await buildSummaryText(fullText, lead);
   const pass = await successPassFail(fullText, lead);
   const subject = `AI Receptionist — ${lead?.name || 'Unknown'} — ${pass ? 'PASS' : 'NEEDS REVIEW'} (${callId || ''})`;
