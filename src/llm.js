@@ -134,15 +134,18 @@ export function makeLLM(handlers, options = {}) {
           } catch (e) {
             console.error('[SMS] Error sending SMS, falling back to email:', e);
             bookingDelivered = true;
-            convo.push({ role: 'function', name: 'send_booking_sms', content: JSON.stringify({ error: 'sms_failed', fallback: 'email' }) });
+            // Check if it's a Twilio trial account error
+            const isTrialError = e.code === 21608 || e.message?.includes('unverified');
+            const errorType = isTrialError ? 'trial_account_restriction' : 'sms_failed';
+            convo.push({ role: 'function', name: 'send_booking_sms', content: JSON.stringify({ error: errorType, fallback: 'email' }) });
           }
         }
         if (call.function.name === 'hang_up') {
           // Only end if clearly spam OR caller says they’re done OR we’ve delivered the booking link.
           const looksLikeOwnerOrSales = /\b(sales|marketing|robocall|auto(?:mated)?|press\s*1|transfer)\b/i.test(lastUserText || '');
           const callerSaysDone = /\b(no( thanks)?|nothing else|that('s| is) all|we('re| are) good|all set|bye|goodbye|thanks,? (bye|goodbye)|thank you)\b/i.test(lastUserText || '');
-          // Require core lead info for regular calls
-          const coreCaptured = !!(leadState.name && leadState.intent && leadState.email);
+          // Require core lead info for regular calls (name + email + some engagement indicator)
+          const coreCaptured = !!(leadState.name && leadState.email && (leadState.intent || bookingDelivered));
           const okToEnd = looksLikeOwnerOrSales || (coreCaptured && (callerSaysDone || bookingDelivered));
           if (!okToEnd || endedOnce) {
             // Ignore premature hang_up; let the normal flow continue.
@@ -167,6 +170,8 @@ export function makeLLM(handlers, options = {}) {
       
       if (didSendSMS && functionResult.status === 'sent') {
         text = 'I just texted you the booking link. Is there anything else I can help you with?';
+      } else if (functionResult.error === 'trial_account_restriction') {
+        text = 'I\'ll email you the booking link after our call instead. Is there anything else I can help you with?';
       } else if (functionResult.status === 'failed_fallback_to_email' || functionResult.fallback === 'email') {
         text = 'I\'ll email you the booking link after our call instead. Is there anything else I can help you with?';
       } else {
