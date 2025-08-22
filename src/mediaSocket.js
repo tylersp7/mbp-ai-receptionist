@@ -37,7 +37,9 @@ export function makeMediaSocket(ws) {
   let ending = false;     // prevent duplicate finals / redirects
   let finalRecorded = false; // ensure we only record/say one final line
   // track short confirmation windows (e.g., “That’s X, correct?”)
-  const confirm = { active: false, since: 0, first: null };  
+  const confirm = { active: false, since: 0, first: null };
+  // de-dupe AI says that are enqueued twice within a small window (reconnect/race)
+  let lastAISay = { text: '', at: 0 };
 
   // --- helpers that must close over replyTimer & speakText ---
 
@@ -50,10 +52,8 @@ export function makeMediaSocket(ws) {
     if (ending || finalRecorded) return;
     ending = true;
     clearReplyTimer();
-    // record the final line in the transcript for the email
-    if (sTranscript && !finalRecorded) sTranscript.push({ from: 'ai', text: line, final: true });
-    finalRecorded = true;   
-    await speakText(line, { final: true });
+    finalRecorded = true;
+    await speakText(line, { final: true }); // transcript push happens on success inside speakText
   }
 
   function resetReplyTimer(ms = REPLY_IDLE_MS) {
@@ -66,11 +66,21 @@ export function makeMediaSocket(ws) {
   }
 
   // Speak by redirecting the live call to TwiML /twilio/say (turn-based)
+  // Returns true if Twilio accepted the redirect; false otherwise.
   async function speakText(text, opts = {}) {
     if (!callId) {
       console.warn('[speakText] missing callId; skipping redirect');
-      return;
+      return false;
     }
+
+    // de-dupe: if same text within 2 seconds, skip
+    const now = Date.now();
+    if (text === lastAISay.text && (now - lastAISay.at) < 2000) {
+      console.log('[speakText] skip duplicate within 2s:', text);
+      return true;
+    }
+    lastAISay = { text, at: now };
+
     enqueueSay(callId, text);
     try {
       await twilioClient.calls(callId).update({
@@ -78,8 +88,18 @@ export function makeMediaSocket(ws) {
         url: `${process.env.PUBLIC_BASE_URL}/twilio/say?sid=${encodeURIComponent(callId)}${opts.final ? '&final=1' : ''}`
       });
       console.log('[Twilio redirect] queued phrase and redirected', callId);
+      // Only now that Twilio accepted the redirect, record the AI line in transcript
+      if (sTranscript) sTranscript.push({ from: 'ai', text, final: !!opts.final });
+      if (opts.final) { ending = true; finalRecorded = true; }
+      return true;
     } catch (e) {
       console.error('Twilio redirect error', e);
+      // If Twilio says the call is not in progress (21220), treat as ended
+      if (e && e.code === 21220) {
+        ending = true;
+        finalRecorded = true;
+      }
+      return false;
     }
   }
 
@@ -96,19 +116,18 @@ export function makeMediaSocket(ws) {
   const llm = makeLLM({
     onSay: async (text, opts) => {
       // detect confirmation questions to open a short debounce window
-      const isConfirmQ = /\\b(correct\\??|right\\??)\\s*$/i.test(text)
-        && /@|email|e-?mail|spell|dot\\s*com|gmail|outlook|yahoo/i.test(text);
+      const isConfirmQ = /\b(correct\??|right\??)\s*$/i.test(text)
+        && /@|email|e-?mail|spell|dot\s*com|gmail|outlook|yahoo/i.test(text);
       if (isConfirmQ) { confirm.active = true; confirm.since = Date.now(); confirm.first = null; }
 
       if (opts?.final) { ending = true; }
       if (ending && !opts?.final) { console.log('[onSay] drop non-final because ending=true'); return; }
 
-      if (sTranscript) sTranscript.push({ from: 'ai', text });
-      // If we're already ending, ignore non-final speech to avoid 21220 errors / reordering
       // longer grace when we ask for emails (spelling takes time) or any question
       const askedForEmail = /email|e-mail|spell|@|gmail|yahoo|outlook|dot\s*com/i.test(text);
       const askedAQuestion = /\?\s*$/.test(text) || /^(what|which|when|how|who|where|may i|can i|could you)/i.test(text.trim());
-      await speakText(text, opts);
+      const ok = await speakText(text, opts);
+      if (!ok) return; // if redirect failed, don’t start timers
       if (!opts?.final) {
         const ms = askedForEmail ? REPLY_IDLE_EMAIL_MS : (askedAQuestion ? REPLY_IDLE_QUESTION_MS : REPLY_IDLE_MS);
         resetReplyTimer(ms);
@@ -146,8 +165,8 @@ export function makeMediaSocket(ws) {
       if (confirm.active) {
         const now = Date.now();
         const t = text.toLowerCase();
-        const isYes = /^(yes|yep|yeah|correct|right|that'?s right)\\.?$/.test(t);
-        const isNo  = /^(no|nope|not (correct|right))\\.?$/.test(t);
+        const isYes = /^(yes|yep|yeah|correct|right|that'?s right)\.?$/.test(t);
+        const isNo  = /^(no|nope|not (correct|right))\.?$/.test(t);
         if (isYes || isNo) {
           if (confirm.first == null) {
             confirm.first = isYes ? 'yes' : 'no';
@@ -202,7 +221,7 @@ export function makeMediaSocket(ws) {
 
           if (!hasGreeted(callId)) {
             setGreeted(callId);
-            await llm.start(); // speak + record the greeting in convo
+            await llm.start(); // speak after stream is open
           } else {
             console.log('[Resume] stream re-opened; no greeting');
           }
