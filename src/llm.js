@@ -8,11 +8,11 @@ export function makeLLM(handlers, options = {}) {
   const state = { started: false };
   // Use shared convo ref from session so it survives stream reconnects
   let convo = options.convoRef || [];
-  // Track what we’ve captured (for hang_up guard & general logic)
-  const leadState = { name: null, email: null, company: null, phone: null, intent: null };
+  // Get lead state from session instead of local variable to maintain sync
+  const getLeadState = () => options.getLeadData ? options.getLeadData() : { name: null, email: null, company: null, phone: null, intent: null };
+  const isBookingDelivered = () => options.isBookingDelivered ? options.isBookingDelivered() : false;
+  const markBookingDelivered = () => options.markBookingDelivered && options.markBookingDelivered();
   let lastUserText = '';
-  // Track if we delivered the booking link (e.g., by SMS)
-  let bookingDelivered = false;
   let endedOnce = false; // prevent multiple hang_up finals
 
   const hang = () => handlers.onHangup && handlers.onHangup();
@@ -108,7 +108,7 @@ export function makeLLM(handlers, options = {}) {
             console.log('[Debug] lead_capture filtered patch:', patch);
             if (Object.keys(patch).length) {
               lead(patch);
-              Object.assign(leadState, patch);
+              // No need to update local leadState since we get it from session
               convo.push({ role: 'function', name: 'lead_capture', content: JSON.stringify(patch) });
             }
           } catch (e) {
@@ -122,18 +122,18 @@ export function makeLLM(handlers, options = {}) {
             if (to && (to.startsWith('+') || /^\d{10,15}$/.test(to.replace(/\D/g, '')))) {
               await sendSMS(to);
               didSendSMS = true;
-              bookingDelivered = true;
+              markBookingDelivered();
               // reflect tool result in transcript so the fallback line can trigger
               convo.push({ role: 'function', name: 'send_booking_sms', content: JSON.stringify({ to, status: 'sent' }) });
             } else {
               console.warn('[SMS] Invalid phone number format, falling back to email:', to);
               // Mark as delivered but via email fallback
-              bookingDelivered = true;
+              markBookingDelivered();
               convo.push({ role: 'function', name: 'send_booking_sms', content: JSON.stringify({ to, status: 'failed_fallback_to_email' }) });
             }
           } catch (e) {
             console.error('[SMS] Error sending SMS, falling back to email:', e);
-            bookingDelivered = true;
+            markBookingDelivered();
             // Check if it's a Twilio trial account error
             const isTrialError = e.code === 21608 || e.message?.includes('unverified');
             const errorType = isTrialError ? 'trial_account_restriction' : 'sms_failed';
@@ -144,15 +144,18 @@ export function makeLLM(handlers, options = {}) {
           // Only end if clearly spam OR caller says they're done OR we've delivered the booking link.
           const looksLikeOwnerOrSales = /\b(sales|marketing|robocall|auto(?:mated)?|press\s*1|transfer)\b/i.test(lastUserText || '');
           const callerSaysDone = /\b(no( thanks)?|nothing else|that('s| is) all|we('re| are) good|all set|bye|goodbye|thanks,? (bye|goodbye)|thank you)\b/i.test(lastUserText || '');
+          // Get current lead state from session for accurate hang_up logic
+          const currentLeadState = getLeadState();
+          const bookingDelivered = isBookingDelivered();
           // Require core lead info for regular calls (name + email + some engagement indicator)
-          const coreCaptured = !!(leadState.name && leadState.email && (leadState.intent || bookingDelivered));
+          const coreCaptured = !!(currentLeadState.name && currentLeadState.email && (currentLeadState.intent || bookingDelivered));
           const okToEnd = looksLikeOwnerOrSales || (coreCaptured && (callerSaysDone || bookingDelivered));
           
           console.log('[Debug] hang_up attempted:', {
             lastUserText,
             looksLikeOwnerOrSales,
             callerSaysDone,
-            leadState,
+            currentLeadState,
             bookingDelivered,
             coreCaptured,
             okToEnd,
@@ -177,7 +180,7 @@ export function makeLLM(handlers, options = {}) {
 
     let text = enforceOneQuestion(msg.content?.trim());
     // Fallback if a tool ran but the assistant produced no text (e.g., after SMS)
-    if (!text && (didSendSMS || bookingDelivered || (convo.at(-1)?.role === 'function' && convo.at(-1)?.name === 'send_booking_sms'))) {
+    if (!text && (didSendSMS || isBookingDelivered() || (convo.at(-1)?.role === 'function' && convo.at(-1)?.name === 'send_booking_sms'))) {
       const lastFunctionCall = convo.at(-1);
       const functionResult = lastFunctionCall?.role === 'function' ? JSON.parse(lastFunctionCall.content || '{}') : {};
       

@@ -13,6 +13,7 @@ export function getSession(callSid) {
       summarySent: false,
       callerNumber: null,
       lead: { name: null, email: null, company: null, phone: null, intent: null },
+      bookingDelivered: false,
       createdAt: Date.now(),
     };
     sessions.set(callSid, s);
@@ -69,6 +70,14 @@ export function setCallerNumber(callSid, number) {
   }
   return session.callerNumber;
 }
+
+// Booking delivery management
+export function isBookingDelivered(callSid) { return getSession(callSid).bookingDelivered; }
+export function markBookingDelivered(callSid) { 
+  getSession(callSid).bookingDelivered = true;
+  console.log('[Session] Marked booking delivered for call:', callSid);
+}
+
 export function wasSummarySent(callSid) { return getSession(callSid).summarySent === true; }
 
 // Optional TTL cleanup to avoid memory growth

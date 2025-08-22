@@ -17,18 +17,20 @@ import {
   getLeadData,
   updateLeadData,
   getCallerNumber,
-  setCallerNumber
+  setCallerNumber,
+  isBookingDelivered,
+  markBookingDelivered
 } from './session.js';
 
 const deepgram = createClient(process.env.DEEPGRAM_API_KEY);
 const twilioClient = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
 
-// Tunables via env
-const SUMMARY_GRACE_MS        = Number(process.env.SUMMARY_GRACE_MS        || 20000);
-const REPLY_IDLE_MS           = Number(process.env.REPLY_IDLE_MS           || 30000);
-const REPLY_IDLE_EMAIL_MS     = Number(process.env.REPLY_IDLE_EMAIL_MS     || 70000);
-const REPLY_IDLE_QUESTION_MS  = Number(process.env.REPLY_IDLE_QUESTION_MS  || 45000);
-const CONFIRM_DEBOUNCE_MS     = Number(process.env.CONFIRM_DEBOUNCE_MS     || 3000);
+// Timer configurations
+const SUMMARY_GRACE_MS = Number(process.env.SUMMARY_GRACE_MS || 20000);
+const REPLY_IDLE_MS = Number(process.env.REPLY_IDLE_MS || 30000);
+const REPLY_IDLE_EMAIL_MS = Number(process.env.REPLY_IDLE_EMAIL_MS || 70000);
+const REPLY_IDLE_QUESTION_MS = Number(process.env.REPLY_IDLE_QUESTION_MS || 45000);
+const CONFIRM_DEBOUNCE_MS = Number(process.env.CONFIRM_DEBOUNCE_MS || 3000);
 
 export function makeMediaSocket(ws) {
   let callId = null;
@@ -36,13 +38,10 @@ export function makeMediaSocket(ws) {
   let closed = false;
   let keepAlive;
   let replyTimer = null;
-  let ending = false;
-  let finalRecorded = false;
-  // Track when we're actively waiting for user speech
-  let waitingForResponse = false;
-  // Track short confirmation windows
+  let isCallEnding = false;
+  // Track short confirmation windows for email confirmations
   const confirm = { active: false, since: 0, first: null };
-  // De-dupe AI says
+  // De-dupe AI says to prevent repetition
   let lastAISay = { text: '', at: 0 };
 
   function clearReplyTimer() {
@@ -52,27 +51,24 @@ export function makeMediaSocket(ws) {
   }
 
   async function speakFinal(line) {
-    if (ending || finalRecorded) return;
+    if (isCallEnding) return;
     console.log('[Final] triggering final message:', line);
-    ending = true;
+    isCallEnding = true;
     clearReplyTimer();
-    finalRecorded = true;
     await speakText(line, { final: true });
   }
 
   function resetReplyTimer(ms = REPLY_IDLE_MS) {
     clearReplyTimer();
-    if (ending) {
+    if (isCallEnding) {
       console.log('[Timer] not setting timer - call is ending');
       return;
     }
     
-    waitingForResponse = true;
     console.log(`[Timer] setting reply timer for ${ms}ms`);
     
     replyTimer = setTimeout(() => {
       console.log('[Timer] timeout triggered - no response received');
-      waitingForResponse = false;
       speakFinal('Thanks for calling. We\'ll follow up shortly. Goodbye.')
         .catch(e => console.error('[idle wrap-up] error', e));
     }, ms);
@@ -80,10 +76,9 @@ export function makeMediaSocket(ws) {
 
   // Clear timer when we detect ANY speech activity (interim or final)
   function handleSpeechActivity() {
-    if (waitingForResponse) {
+    if (replyTimer) {
       console.log('[Speech] detected activity, clearing timer');
       clearReplyTimer();
-      waitingForResponse = false;
     }
   }
 
@@ -102,9 +97,7 @@ export function makeMediaSocket(ws) {
     lastAISay = { text, at: now };
 
     // Clear any existing timer BEFORE making the Twilio call
-    if (!opts?.final) {
-      clearReplyTimer();
-    }
+    clearReplyTimer();
 
     enqueueSay(callId, text);
     
@@ -120,31 +113,26 @@ export function makeMediaSocket(ws) {
       if (sTranscript) sTranscript.push({ from: 'ai', text, final: !!opts.final });
       
       if (opts.final) { 
-        ending = true; 
-        finalRecorded = true;
+        isCallEnding = true;
         return true;
       }
 
-      // Set new timer AFTER successful redirect
-      const askedForEmail = /email|e-mail|spell|@|gmail|yahoo|outlook|dot\s*com/i.test(text);
-      const askedAQuestion = /\?\s*$/.test(text) || /^(what|which|when|how|who|where|may i|can i|could you)/i.test(text.trim());
-      
-      if (askedAQuestion || askedForEmail) {
-        const ms = askedForEmail ? REPLY_IDLE_EMAIL_MS : REPLY_IDLE_QUESTION_MS;
-        console.log(`[Timer] AI asked question, setting ${ms}ms timer`);
+      // Set new timer AFTER successful redirect (only if not final)
+      if (!opts.final) {
+        const askedForEmail = /email|e-mail|spell|@|gmail|yahoo|outlook|dot\s*com/i.test(text);
+        const askedAQuestion = /\?\s*$/.test(text) || /^(what|which|when|how|who|where|may i|can i|could you)/i.test(text.trim());
+        
+        const ms = askedForEmail ? REPLY_IDLE_EMAIL_MS : 
+                   askedAQuestion ? REPLY_IDLE_QUESTION_MS : REPLY_IDLE_MS;
+        console.log(`[Timer] Setting ${ms}ms timer for ${askedForEmail ? 'email' : askedAQuestion ? 'question' : 'statement'}`);
         resetReplyTimer(ms);
-      } else {
-        // For statements, use shorter timer
-        console.log(`[Timer] AI made statement, setting ${REPLY_IDLE_MS}ms timer`);
-        resetReplyTimer(REPLY_IDLE_MS);
       }
       
       return true;
     } catch (e) {
       console.error('Twilio redirect error', e);
       if (e && e.code === 21220) {
-        ending = true;
-        finalRecorded = true;
+        isCallEnding = true;
       }
       return false;
     }
@@ -162,18 +150,18 @@ export function makeMediaSocket(ws) {
   // LLM brain
   const llm = makeLLM({
     onSay: async (text, opts) => {
-      // Detect confirmation questions
-      const isConfirmQ = /\b(correct\??|right\??)\s*$/i.test(text)
-        && /@|email|e-?mail|spell|dot\s*com|gmail|outlook|yahoo/i.test(text);
-      if (isConfirmQ) { 
+      // Detect email confirmation questions
+      const isEmailConfirmation = /\b(correct\??|right\??)\s*$/i.test(text) &&
+        /@|email|e-?mail|spell|dot\s*com|gmail|outlook|yahoo/i.test(text);
+      if (isEmailConfirmation) { 
         confirm.active = true; 
         confirm.since = Date.now(); 
         confirm.first = null; 
       }
 
-      if (opts?.final) { ending = true; }
-      if (ending && !opts?.final) { 
-        console.log('[onSay] drop non-final because ending=true'); 
+      if (opts?.final) { isCallEnding = true; }
+      if (isCallEnding && !opts?.final) { 
+        console.log('[onSay] drop non-final because call is ending'); 
         return; 
       }
 
@@ -220,7 +208,10 @@ export function makeMediaSocket(ws) {
     }
   }, { 
     convoRef: null,
-    getCallerNumber: () => callId ? getCallerNumber(callId) : null
+    getCallerNumber: () => callId ? getCallerNumber(callId) : null,
+    getLeadData: () => callId ? getLeadData(callId) : { name: null, email: null, company: null, phone: null, intent: null },
+    isBookingDelivered: () => callId ? isBookingDelivered(callId) : false,
+    markBookingDelivered: () => callId && markBookingDelivered(callId)
   });
 
   // Deepgram events
@@ -311,10 +302,9 @@ export function makeMediaSocket(ws) {
           // Cancel pending summary and clear timers
           cancelSummary(callId);
           clearReplyTimer();
-          waitingForResponse = false;
           
-          // Reset confirm window unless mid-final
-          if (!ending) {
+          // Reset confirm window unless call is ending
+          if (!isCallEnding) {
             confirm.active = false; 
             confirm.first = null; 
             confirm.since = 0;
@@ -350,7 +340,7 @@ export function makeMediaSocket(ws) {
     closed = true;
     console.log('[WS] closing, cleaning up timers');
     clearReplyTimer();
-    try { dg.finish && dg.finish(); } catch {}
+    try { if (dg.getReadyState && dg.getReadyState() === 1) dg.requestClose(); } catch {}
     try { clearInterval(keepAlive); } catch {}
 
     if (callId && !wasSummarySent(callId)) {
@@ -373,7 +363,7 @@ export function makeMediaSocket(ws) {
     closed = true;
     console.log('[Cleanup] manual cleanup called');
     clearReplyTimer();
-    try { dg.finish && dg.finish(); } catch {}
+    try { if (dg.getReadyState && dg.getReadyState() === 1) dg.requestClose(); } catch {}
     try { clearInterval(keepAlive); } catch {}
   };
 }
