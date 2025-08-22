@@ -21,8 +21,8 @@ const twilioClient = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_A
 
 // Tunables via env
 const SUMMARY_GRACE_MS = Number(process.env.SUMMARY_GRACE_MS || 20000); // wait after WS close to email summary
-const REPLY_IDLE_MS    = Number(process.env.REPLY_IDLE_MS    || 15000); // auto wrap-up after our last line
-
+const REPLY_IDLE_MS    = Number(process.env.REPLY_IDLE_MS    || 25000); // auto wrap-up after our last line
+ 
 export function makeMediaSocket(ws) {
   let callId = null;
   let sTranscript = null; // shared (per CallSid) transcript array from session
@@ -31,6 +31,7 @@ export function makeMediaSocket(ws) {
   let keepAlive;
   let callerNumber = null;
   let replyTimer = null; // per-call idle timer
+  let ending = false;     // prevent duplicate finals / redirects
 
   // --- helpers that must close over replyTimer & speakText ---
 
@@ -40,12 +41,15 @@ export function makeMediaSocket(ws) {
   }
 
   async function speakFinal(line) {
-    // speak and hang up in a single turn
+    if (ending) return;
+    ending = true;
+    clearReplyTimer();
     await speakText(line, { final: true });
   }
 
   function resetReplyTimer() {
     clearReplyTimer();
+    if (ending) return;
     replyTimer = setTimeout(() => {
       speakFinal('Thanks for calling. We’ll follow up shortly. Goodbye.')
         .catch(e => console.error('[idle wrap-up] error', e));
@@ -83,8 +87,9 @@ export function makeMediaSocket(ws) {
   const llm = makeLLM({
     onSay: async (text, opts) => {
       if (sTranscript) sTranscript.push({ from: 'ai', text });
+      if (opts?.final) ending = true;
       await speakText(text, opts);
-      resetReplyTimer(); // whenever we speak, wait for a reply
+      if (!opts?.final) resetReplyTimer(); // only start timer if we expect a reply
     },
     onHangup: () => safeClose(ws),
     onLead: (fields) => {
@@ -111,15 +116,10 @@ export function makeMediaSocket(ws) {
     const alt = msg.channel?.alternatives?.[0];
     const text = alt?.transcript?.trim();
     if (!text) return;
+    // The caller is speaking → pause the idle timer on ANY speech (interim or final)
+    clearReplyTimer();
     if (msg.speech_final) {
-      clearReplyTimer(); // caller responded
       if (sTranscript) sTranscript.push({ from: 'caller', text, final: true });
-      // Optional: explicit hang-up phrase from caller
-      if (/\b(hang up|goodbye|that’s all|that is all)\b/i.test(text)) {
-        speakFinal('Thanks for calling. Goodbye.').catch(() => {});
-        return;
-      }
-      // Let LLM handle the turn
       llm.hear(text);
     }
   });
@@ -151,6 +151,7 @@ export function makeMediaSocket(ws) {
           // cancel any pending summary (we're reconnecting) and idle
           cancelSummary(callId);
           clearReplyTimer();
+          ending = false; // stream reopened; we are not ending yet
 
           if (!hasGreeted(callId)) {
             setGreeted(callId);
