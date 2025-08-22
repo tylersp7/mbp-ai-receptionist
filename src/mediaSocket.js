@@ -24,6 +24,7 @@ const SUMMARY_GRACE_MS        = Number(process.env.SUMMARY_GRACE_MS        || 20
 const REPLY_IDLE_MS           = Number(process.env.REPLY_IDLE_MS           || 30000); // default idle window
 const REPLY_IDLE_EMAIL_MS     = Number(process.env.REPLY_IDLE_EMAIL_MS     || 70000); // extra time for spelling emails
 const REPLY_IDLE_QUESTION_MS  = Number(process.env.REPLY_IDLE_QUESTION_MS  || 45000); // longer time for any question
+const CONFIRM_DEBOUNCE_MS     = Number(process.env.CONFIRM_DEBOUNCE_MS     || 3000);  // suppress opposite answers inside window
 
 export function makeMediaSocket(ws) {
   let callId = null;
@@ -34,6 +35,9 @@ export function makeMediaSocket(ws) {
   let callerNumber = null;
   let replyTimer = null; // per-call idle timer
   let ending = false;     // prevent duplicate finals / redirects
+  let finalRecorded = false; // ensure we only record/say one final line
+  // track short confirmation windows (e.g., “That’s X, correct?”)
+  const confirm = { active: false, since: 0, first: null };  
 
   // --- helpers that must close over replyTimer & speakText ---
 
@@ -43,11 +47,12 @@ export function makeMediaSocket(ws) {
   }
 
   async function speakFinal(line) {
-    if (ending) return;
+    if (ending || finalRecorded) return;
     ending = true;
     clearReplyTimer();
     // record the final line in the transcript for the email
-    if (sTranscript) sTranscript.push({ from: 'ai', text: line, final: true });    
+    if (sTranscript && !finalRecorded) sTranscript.push({ from: 'ai', text: line, final: true });
+    finalRecorded = true;   
     await speakText(line, { final: true });
   }
 
@@ -90,13 +95,16 @@ export function makeMediaSocket(ws) {
   // LLM brain
   const llm = makeLLM({
     onSay: async (text, opts) => {
+      // detect confirmation questions to open a short debounce window
+      const isConfirmQ = /\\b(correct\\??|right\\??)\\s*$/i.test(text)
+        && /@|email|e-?mail|spell|dot\\s*com|gmail|outlook|yahoo/i.test(text);
+      if (isConfirmQ) { confirm.active = true; confirm.since = Date.now(); confirm.first = null; }
+
+      if (opts?.final) { ending = true; }
+      if (ending && !opts?.final) { console.log('[onSay] drop non-final because ending=true'); return; }
+
       if (sTranscript) sTranscript.push({ from: 'ai', text });
-      if (opts?.final) ending = true;
       // If we're already ending, ignore non-final speech to avoid 21220 errors / reordering
-      if (ending && !opts?.final) {
-        console.log('[onSay] drop non-final because ending=true');
-        return;
-      }
       // longer grace when we ask for emails (spelling takes time) or any question
       const askedForEmail = /email|e-mail|spell|@|gmail|yahoo|outlook|dot\s*com/i.test(text);
       const askedAQuestion = /\?\s*$/.test(text) || /^(what|which|when|how|who|where|may i|can i|could you)/i.test(text.trim());
@@ -134,6 +142,29 @@ export function makeMediaSocket(ws) {
     // The caller is speaking → pause the idle timer on ANY speech (interim or final)
     clearReplyTimer();
     if (msg.speech_final) {
+      // If we're inside a confirmation window, suppress a second, contradictory yes/no within a short window
+      if (confirm.active) {
+        const now = Date.now();
+        const t = text.toLowerCase();
+        const isYes = /^(yes|yep|yeah|correct|right|that'?s right)\\.?$/.test(t);
+        const isNo  = /^(no|nope|not (correct|right))\\.?$/.test(t);
+        if (isYes || isNo) {
+          if (confirm.first == null) {
+            confirm.first = isYes ? 'yes' : 'no';
+            // let it through
+          } else if (now - confirm.since <= CONFIRM_DEBOUNCE_MS && confirm.first !== (isYes ? 'yes' : 'no')) {
+            console.log('[confirm] ignore contradictory answer inside debounce window:', text);
+            // record what was heard but don't pass to LLM
+            if (sTranscript) sTranscript.push({ from: 'caller', text, final: true });
+            return;
+          } else {
+            // window expired or same answer — close window
+            confirm.active = false;
+          }
+        } else if (now - confirm.since > CONFIRM_DEBOUNCE_MS) {
+          confirm.active = false; // timeout: stop debouncing
+        }
+      }
       if (sTranscript) sTranscript.push({ from: 'caller', text, final: true });
       llm.hear(text);
     }
@@ -166,7 +197,8 @@ export function makeMediaSocket(ws) {
           // cancel any pending summary (we're reconnecting) and idle
           cancelSummary(callId);
           clearReplyTimer();
-          // Do NOT force ending=false here; if we are ending, let it complete
+          // keep ending/finalRecorded as-is if we’re mid-final; otherwise reset confirm window
+          confirm.active = false; confirm.first = null; confirm.since = 0;
 
           if (!hasGreeted(callId)) {
             setGreeted(callId);

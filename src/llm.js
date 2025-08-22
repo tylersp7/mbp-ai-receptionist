@@ -12,7 +12,8 @@ export function makeLLM(handlers, options = {}) {
   const leadState = { name: null, email: null, company: null, phone: null, intent: null };
   let lastUserText = '';
   // Track if we delivered the booking link (e.g., by SMS)
-  let bookingDelivered = false;  
+  let bookingDelivered = false;
+  let endedOnce = false; // prevent multiple hang_up finals
 
   const hang = () => handlers.onHangup && handlers.onHangup();
   const lead = (fields) => handlers.onLead && handlers.onLead(fields);
@@ -115,10 +116,11 @@ export function makeLLM(handlers, options = {}) {
           // Require core lead info for regular calls
           const coreCaptured = !!(leadState.name && leadState.intent && leadState.email);
           const okToEnd = looksLikeOwnerOrSales || (coreCaptured && (callerSaysDone || bookingDelivered));
-          if (!okToEnd) {
+          if (!okToEnd || endedOnce) {
             // Ignore premature hang_up; let the normal flow continue.
             continue;
           }
+          endedOnce = true;
           const line = looksLikeOwnerOrSales
             ? 'Thanks, we’re not interested. Please remove us from your list. Goodbye.'
             : 'Thanks for calling. We’ll follow up shortly. Goodbye.';
