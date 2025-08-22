@@ -179,7 +179,20 @@ export function makeMediaSocket(ws) {
 
       await speakText(text, opts);
     },
-    onHangup: () => safeClose(ws),
+    onHangup: async () => {
+      console.log('[Hangup] Attempting to end call:', callId);
+      // First, close the WebSocket connection
+      safeClose(ws);
+      // Then, terminate the actual Twilio call
+      if (callId) {
+        try {
+          await twilioClient.calls(callId).update({ status: 'completed' });
+          console.log('[Hangup] Call terminated via Twilio API');
+        } catch (e) {
+          console.error('[Hangup] Error terminating call:', e);
+        }
+      }
+    },
     onLead: (fields) => {
       if (!callId) return;
       console.log('[Debug] onLead received fields:', fields);

@@ -141,14 +141,27 @@ export function makeLLM(handlers, options = {}) {
           }
         }
         if (call.function.name === 'hang_up') {
-          // Only end if clearly spam OR caller says they’re done OR we’ve delivered the booking link.
+          // Only end if clearly spam OR caller says they're done OR we've delivered the booking link.
           const looksLikeOwnerOrSales = /\b(sales|marketing|robocall|auto(?:mated)?|press\s*1|transfer)\b/i.test(lastUserText || '');
           const callerSaysDone = /\b(no( thanks)?|nothing else|that('s| is) all|we('re| are) good|all set|bye|goodbye|thanks,? (bye|goodbye)|thank you)\b/i.test(lastUserText || '');
           // Require core lead info for regular calls (name + email + some engagement indicator)
           const coreCaptured = !!(leadState.name && leadState.email && (leadState.intent || bookingDelivered));
           const okToEnd = looksLikeOwnerOrSales || (coreCaptured && (callerSaysDone || bookingDelivered));
+          
+          console.log('[Debug] hang_up attempted:', {
+            lastUserText,
+            looksLikeOwnerOrSales,
+            callerSaysDone,
+            leadState,
+            bookingDelivered,
+            coreCaptured,
+            okToEnd,
+            endedOnce
+          });
+          
           if (!okToEnd || endedOnce) {
             // Ignore premature hang_up; let the normal flow continue.
+            console.log('[Debug] hang_up blocked');
             continue;
           }
           endedOnce = true;
