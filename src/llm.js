@@ -102,11 +102,17 @@ export function makeLLM(handlers, options = {}) {
         if (call.function.name === 'send_booking_sms') {
           try {
             const { to } = JSON.parse(call.function.arguments || '{}');
-            sendSMS(to);
-            didSendSMS = true;
-            bookingDelivered = true;
-            // reflect tool result in transcript so the fallback line can trigger
-            convo.push({ role: 'function', name: 'send_booking_sms', content: JSON.stringify({ to }) });
+            // Validate phone number format before sending SMS
+            if (to && (to.startsWith('+') || /^\d{10,15}$/.test(to.replace(/\D/g, '')))) {
+              sendSMS(to);
+              didSendSMS = true;
+              bookingDelivered = true;
+              // reflect tool result in transcript so the fallback line can trigger
+              convo.push({ role: 'function', name: 'send_booking_sms', content: JSON.stringify({ to }) });
+            } else {
+              console.warn('[SMS] Invalid phone number format, skipping SMS:', to);
+              // Don't mark as sent if invalid number
+            }
           } catch {}
         }
         if (call.function.name === 'hang_up') {
@@ -134,7 +140,9 @@ export function makeLLM(handlers, options = {}) {
     let text = enforceOneQuestion(msg.content?.trim());
     // Fallback if a tool ran but the assistant produced no text (e.g., after SMS)
     if (!text && (didSendSMS || bookingDelivered || (convo.at(-1)?.role === 'function' && convo.at(-1)?.name === 'send_booking_sms'))) {
-      text = 'I just texted you the booking link. Is there anything else I can help you with?';
+      text = didSendSMS 
+        ? 'I just texted you the booking link. Is there anything else I can help you with?'
+        : 'I\'ll email you the booking link after our call. Is there anything else I can help you with?';
     }
     if (text) {
       convo.push({ role: 'assistant', content: text });

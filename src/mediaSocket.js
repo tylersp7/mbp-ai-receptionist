@@ -179,14 +179,27 @@ export function makeMediaSocket(ws) {
     },
     onHangup: () => safeClose(ws),
     onLead: (fields) => {
-      Object.assign(lead, fields);
+      // Merge fields instead of replacing to prevent data loss
+      Object.keys(fields).forEach(key => {
+        const value = fields[key];
+        // Only update if we have a non-empty value and it's not overwriting existing data with null/empty
+        if (value !== null && value !== undefined && String(value).trim() !== '') {
+          lead[key] = String(value).trim();
+        }
+      });
       console.log('[Lead updated]', lead);
     },
     onSendSMS: async (to) => {
       const dest = to || callerNumber;
       if (!dest) { 
-        console.warn('[SMS] missing destination number, caller:', callerNumber); 
+        console.warn('[SMS] missing destination number, caller:', callerNumber);
+        console.warn('[SMS] fallback - could send email instead or skip SMS'); 
         return; 
+      }
+      // Validate it's actually a phone number, not an email
+      if (!dest.startsWith('+') && !/^\d{10,15}$/.test(dest.replace(/\D/g, ''))) {
+        console.warn('[SMS] invalid phone number format:', dest);
+        return;
       }
       console.log('[SMS] sending to:', dest);
       const url = process.env.BOOKING_URL || 'https://mybookkeepingpro.com/contact/';
@@ -254,8 +267,12 @@ export function makeMediaSocket(ws) {
       switch (json.event) {
         case 'start': {
           callId = json.start?.callSid;
-          console.log('[Debug] Full start event:', JSON.stringify(json.start, null, 2));
-          callerNumber = json.start?.customParameters?.from || json.start?.from || callerNumber;
+          // Capture phone number from first connection, persist it
+          const incomingPhone = json.start?.customParameters?.from;
+          if (incomingPhone && !callerNumber) {
+            callerNumber = incomingPhone;
+            console.log('[Phone] captured caller number:', callerNumber);
+          }
           if (callerNumber && !lead.phone) lead.phone = callerNumber;
           console.log('[Twilio start]', callId, 'from:', callerNumber);
 
@@ -342,6 +359,7 @@ async function safeClose(ws) {
 }
 
 async function sendSummaryEmail({ callId, transcript, lead }) {
+  console.log('[Email] lead data:', JSON.stringify(lead, null, 2));
   const { buildSummaryText, successPassFail } = await import('./prompts.js');
   const fullText = (transcript || []).map(t => `${t.from}: ${t.text}`).join('\n');
   const summary = fullText.trim()
