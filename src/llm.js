@@ -9,11 +9,22 @@ export function makeLLM(handlers, options = {}) {
   // Use shared convo ref from session so it survives stream reconnects
   let convo = options.convoRef || [];
 
-  const say = async (text) => handlers.onSay && handlers.onSay(text);
   const hang = () => handlers.onHangup && handlers.onHangup();
-  const requestHangup = () => handlers.onRequestHangup && handlers.onRequestHangup();
+  const requestHangup = (text) => handlers.onRequestHangup && handlers.onRequestHangup(text);
   const lead = (fields) => handlers.onLead && handlers.onLead(fields);
   const sendSMS = (to) => handlers.onSendSMS && handlers.onSendSMS(to);
+  
+  const say = async (text, opts={}) => handlers.onSay && handlers.onSay(text, opts);
+
+  // Keep only the first question (or first sentence) so the bot never asks multiple at once
+  function enforceOneQuestion(s) {
+    if (!s) return s;
+    const q = s.indexOf('?');
+    if (q !== -1) return s.slice(0, q + 1).trim();
+    const dot = s.indexOf('.');
+    if (dot !== -1) return s.slice(0, dot + 1).trim();
+    return s.split('\n')[0].slice(0, 240).trim();
+  }  
 
   const run = async (userText) => {
     convo.push({ role: 'user', content: userText });
@@ -78,14 +89,13 @@ export function makeLLM(handlers, options = {}) {
         if (call.function.name === 'hang_up') {
           const line = 'Thanks, we’re not interested. Please remove us from your list. Goodbye.';
           convo.push({ role: 'assistant', content: line });
-          await say(line);
-          requestHangup();
+          await say(line, { final: true });  // speak and hang up in one TwiML
           return hang();
         }
       }
     }
 
-    const text = msg.content?.trim();
+    const text = enforceOneQuestion(msg.content?.trim());
     if (text) {
       convo.push({ role: 'assistant', content: text });
       await say(text);
@@ -105,7 +115,7 @@ export function makeLLM(handlers, options = {}) {
     start: async () => {
       if (state.started) return;
       state.started = true;
-      const greeting = 'Hello, thank you for calling My Bookkeeping Pro dot com. I’m Morgan. May I have your name, please?';
+      const greeting = 'Hello, thank you for calling My Bookkeeping Pro dot com. I’m Morgan. May I have your name please?';
       convo.push({ role: 'assistant', content: greeting });
       await say(greeting);
     },

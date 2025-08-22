@@ -3,7 +3,7 @@ import { makeLLM } from './llm.js';
 import { sendEmail } from './sendEmailGmail.js';
 import { sendSMS } from './sms.js';
 import twilio from 'twilio';
-import { enqueueSay, hasGreeted, setGreeted, convoRef, cancelSummary, scheduleSummary } from './session.js';
+import { enqueueSay, hasGreeted, setGreeted, convoRef, cancelSummary, scheduleSummary, wasSummarySent, markSummarySent } from './session.js';
 
 const deepgram = createClient(process.env.DEEPGRAM_API_KEY);
 const twilioClient = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
@@ -48,7 +48,7 @@ export function makeMediaSocket(ws) {
   }, { convoRef: null /* set after we know callId */ });
 
   // Speak by redirecting the live call to TwiML /twilio/say (turn-based)
-  async function speakText(text) {
+  async function speakText(text, opts = {}) {
     if (!callId) {
       console.warn('[speakText] missing callId; skipping redirect');
       return;
@@ -57,7 +57,7 @@ export function makeMediaSocket(ws) {
     try {
       await twilioClient.calls(callId).update({
         method: 'POST',
-        url: `${process.env.PUBLIC_BASE_URL}/twilio/say?sid=${encodeURIComponent(callId)}`
+        url: `${process.env.PUBLIC_BASE_URL}/twilio/say?sid=${encodeURIComponent(callId)}${opts.final ? '&final=1' : ''}`
       });
       console.log('[Twilio redirect] queued phrase and redirected', callId);
     } catch (e) {
@@ -94,6 +94,7 @@ export function makeMediaSocket(ws) {
       case 'start':
         callId = json.start?.callSid;
         console.log('[Twilio start]', callId);
+        cancelSummary(callId); // we’re not done; stream just reopened
           // bind shared convo now that we have callId
           if (!llm._bound) {
             llm._bound = true;
@@ -138,11 +139,15 @@ export function makeMediaSocket(ws) {
     closed = true;
     try { dg.finish && dg.finish(); } catch {}
     try { clearInterval(keepAlive); } catch {}
-    // Don't send summary immediately — allow reconnect after <Say>
-    if (callId) {
+    // allow a few seconds to see if Twilio reconnects the stream for next turn
+    if (callId && !wasSummarySent(callId)) {
       scheduleSummary(callId, async () => {
-        try { await sendSummaryEmail({ callId, transcript, lead }); }
-        catch (e) { console.error('[sendSummaryEmail] deferred error', e); }
+        try {
+          await sendSummaryEmail({ callId, transcript, lead });
+          markSummarySent(callId);
+        } catch (e) {
+          console.error('[sendSummaryEmail] deferred error', e);
+        }
       }, 5000);
     }
   });
