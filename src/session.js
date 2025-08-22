@@ -12,6 +12,7 @@ export function getSession(callSid) {
       summaryTimer: null,
       summarySent: false,
       callerNumber: null,
+      lead: { name: null, email: null, company: null, phone: null, intent: null },
       createdAt: Date.now(),
     };
     sessions.set(callSid, s);
@@ -44,6 +45,30 @@ export function scheduleSummary(callSid, fn, ms = 20000) {
 }
 
 export function markSummarySent(callSid) { getSession(callSid).summarySent = true; }
+
+// Lead data management
+export function getLeadData(callSid) { return getSession(callSid).lead; }
+export function updateLeadData(callSid, fields) {
+  const session = getSession(callSid);
+  Object.keys(fields).forEach(key => {
+    const value = fields[key];
+    if (value !== null && value !== undefined && String(value).trim() !== '' && String(value).trim() !== '###-###-####') {
+      session.lead[key] = String(value).trim();
+    }
+  });
+  return session.lead;
+}
+
+// Caller number management
+export function getCallerNumber(callSid) { return getSession(callSid).callerNumber; }
+export function setCallerNumber(callSid, number) { 
+  const session = getSession(callSid);
+  if (!session.callerNumber && number) {
+    session.callerNumber = number;
+    console.log('[Session] Stored caller number:', number);
+  }
+  return session.callerNumber;
+}
 export function wasSummarySent(callSid) { return getSession(callSid).summarySent === true; }
 
 // Optional TTL cleanup to avoid memory growth

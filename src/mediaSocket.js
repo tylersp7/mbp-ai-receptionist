@@ -13,7 +13,11 @@ import {
   scheduleSummary,
   wasSummarySent,
   markSummarySent,
-  transcriptRef
+  transcriptRef,
+  getLeadData,
+  updateLeadData,
+  getCallerNumber,
+  setCallerNumber
 } from './session.js';
 
 const deepgram = createClient(process.env.DEEPGRAM_API_KEY);
@@ -29,10 +33,8 @@ const CONFIRM_DEBOUNCE_MS     = Number(process.env.CONFIRM_DEBOUNCE_MS     || 30
 export function makeMediaSocket(ws) {
   let callId = null;
   let sTranscript = null;
-  let lead = { name: null, email: null, company: null, phone: null, intent: null };
   let closed = false;
   let keepAlive;
-  let callerNumber = null;
   let replyTimer = null;
   let ending = false;
   let finalRecorded = false;
@@ -179,23 +181,15 @@ export function makeMediaSocket(ws) {
     },
     onHangup: () => safeClose(ws),
     onLead: (fields) => {
+      if (!callId) return;
       console.log('[Debug] onLead received fields:', fields);
-      console.log('[Debug] current lead before update:', { ...lead });
-      // Merge fields instead of replacing to prevent data loss
-      Object.keys(fields).forEach(key => {
-        const value = fields[key];
-        // Only update if we have a non-empty value and it's not overwriting existing data with null/empty
-        if (value !== null && value !== undefined && String(value).trim() !== '' && String(value).trim() !== '###-###-####') {
-          const oldValue = lead[key];
-          lead[key] = String(value).trim();
-          console.log(`[Debug] Updated ${key}: "${oldValue}" -> "${lead[key]}"`);
-        } else {
-          console.log(`[Debug] Skipped ${key}: invalid value "${value}"`);
-        }
-      });
-      console.log('[Lead updated]', lead);
+      const currentLead = getLeadData(callId);
+      console.log('[Debug] current lead before update:', { ...currentLead });
+      const updatedLead = updateLeadData(callId, fields);
+      console.log('[Lead updated]', updatedLead);
     },
     onSendSMS: async (to) => {
+      const callerNumber = callId ? getCallerNumber(callId) : null;
       const dest = to || callerNumber;
       if (!dest) { 
         console.warn('[SMS] missing destination number, caller:', callerNumber);
@@ -211,7 +205,10 @@ export function makeMediaSocket(ws) {
       const url = process.env.BOOKING_URL || 'https://mybookkeepingpro.com/contact/';
       await sendSMS({ to: dest, body: `Thanks for calling My Bookkeeping Pro! Book a time here: ${url}` });
     }
-  }, { convoRef: null });
+  }, { 
+    convoRef: null,
+    getCallerNumber: () => callId ? getCallerNumber(callId) : null
+  });
 
   // Deepgram events
   dg.on(LiveTranscriptionEvents.Open, () => {
@@ -273,13 +270,19 @@ export function makeMediaSocket(ws) {
       switch (json.event) {
         case 'start': {
           callId = json.start?.callSid;
-          // Capture phone number from first connection, persist it
+          // Capture phone number from first connection, persist it  
           const incomingPhone = json.start?.customParameters?.from;
-          if (incomingPhone && !callerNumber) {
-            callerNumber = incomingPhone;
-            console.log('[Phone] captured caller number:', callerNumber);
+          if (incomingPhone && callId) {
+            const storedNumber = setCallerNumber(callId, incomingPhone);
+            console.log('[Phone] captured caller number:', storedNumber);
+            // Store phone number in lead data if not already set
+            const currentLead = getLeadData(callId);
+            if (!currentLead.phone) {
+              updateLeadData(callId, { phone: storedNumber });
+              console.log('[Phone] stored in lead data:', storedNumber);
+            }
           }
-          if (callerNumber && !lead.phone) lead.phone = callerNumber;
+          const callerNumber = callId ? getCallerNumber(callId) : null;
           console.log('[Twilio start]', callId, 'from:', callerNumber);
 
           // Bind shared arrays
@@ -338,8 +341,8 @@ export function makeMediaSocket(ws) {
     try { clearInterval(keepAlive); } catch {}
 
     if (callId && !wasSummarySent(callId)) {
-      // Create a deep copy of lead data to prevent reference issues
-      const leadSnapshot = { ...lead };
+      // Get current lead data from session
+      const leadSnapshot = { ...getLeadData(callId) };
       console.log('[Debug] Creating lead snapshot for email:', leadSnapshot);
       scheduleSummary(callId, async () => {
         try {

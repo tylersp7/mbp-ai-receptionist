@@ -44,8 +44,8 @@ CALL FLOW (follow this order strictly; skip items you already have)
    → lead_capture { company }.
 5) Phone confirmation (only if missing):
    If you don't have their phone number: "What's the best phone number to reach you?"
-   If you have the caller ID number: "Is [the number that called] the best number to reach you?"
-   → lead_capture { phone } with the actual number, not a placeholder.
+   If you have the caller ID: "Is the number you're calling from the best one to reach you?"
+   → lead_capture { phone } with the actual caller number from the system.
 6) Booking link offer (adapt based on available contact info):
    - If you have their phone number: "Would you like me to text you our booking link, or shall I email it?"
    - If you only have email: "I'll email you our booking link right after this call."

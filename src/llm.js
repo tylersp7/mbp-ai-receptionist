@@ -32,6 +32,10 @@ export function makeLLM(handlers, options = {}) {
   const run = async (userText) => {
     convo.push({ role: 'user', content: userText });
     lastUserText = userText || '';
+    
+    // Get caller number for dynamic context
+    const callerNumber = options.getCallerNumber ? options.getCallerNumber() : null;
+    
     const toolSpec = [
       {
         type: 'function',
@@ -68,11 +72,17 @@ export function makeLLM(handlers, options = {}) {
       }
     ];
 
+    // Create dynamic system prompt with caller context
+    let systemPrompt = SYSTEM_PROMPT(FAQS);
+    if (callerNumber) {
+      systemPrompt += `\n\nCALLER CONTEXT:\n- The caller is calling from: ${callerNumber}\n- When asking for phone confirmation, you can reference "the number you're calling from" or mention the specific number.`;
+    }
+    
     const res = await openai.chat.completions.create({
       model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
       temperature: Number(process.env.OPENAI_TEMPERATURE || 0.5),
       messages: [
-        { role: 'system', content: SYSTEM_PROMPT(FAQS) },
+        { role: 'system', content: systemPrompt },
         ...convo
       ],
       tools: toolSpec,
@@ -110,16 +120,22 @@ export function makeLLM(handlers, options = {}) {
             const { to } = JSON.parse(call.function.arguments || '{}');
             // Validate phone number format before sending SMS
             if (to && (to.startsWith('+') || /^\d{10,15}$/.test(to.replace(/\D/g, '')))) {
-              sendSMS(to);
+              await sendSMS(to);
               didSendSMS = true;
               bookingDelivered = true;
               // reflect tool result in transcript so the fallback line can trigger
-              convo.push({ role: 'function', name: 'send_booking_sms', content: JSON.stringify({ to }) });
+              convo.push({ role: 'function', name: 'send_booking_sms', content: JSON.stringify({ to, status: 'sent' }) });
             } else {
-              console.warn('[SMS] Invalid phone number format, skipping SMS:', to);
-              // Don't mark as sent if invalid number
+              console.warn('[SMS] Invalid phone number format, falling back to email:', to);
+              // Mark as delivered but via email fallback
+              bookingDelivered = true;
+              convo.push({ role: 'function', name: 'send_booking_sms', content: JSON.stringify({ to, status: 'failed_fallback_to_email' }) });
             }
-          } catch {}
+          } catch (e) {
+            console.error('[SMS] Error sending SMS, falling back to email:', e);
+            bookingDelivered = true;
+            convo.push({ role: 'function', name: 'send_booking_sms', content: JSON.stringify({ error: 'sms_failed', fallback: 'email' }) });
+          }
         }
         if (call.function.name === 'hang_up') {
           // Only end if clearly spam OR caller says they’re done OR we’ve delivered the booking link.
@@ -146,9 +162,16 @@ export function makeLLM(handlers, options = {}) {
     let text = enforceOneQuestion(msg.content?.trim());
     // Fallback if a tool ran but the assistant produced no text (e.g., after SMS)
     if (!text && (didSendSMS || bookingDelivered || (convo.at(-1)?.role === 'function' && convo.at(-1)?.name === 'send_booking_sms'))) {
-      text = didSendSMS 
-        ? 'I just texted you the booking link. Is there anything else I can help you with?'
-        : 'I\'ll email you the booking link after our call. Is there anything else I can help you with?';
+      const lastFunctionCall = convo.at(-1);
+      const functionResult = lastFunctionCall?.role === 'function' ? JSON.parse(lastFunctionCall.content || '{}') : {};
+      
+      if (didSendSMS && functionResult.status === 'sent') {
+        text = 'I just texted you the booking link. Is there anything else I can help you with?';
+      } else if (functionResult.status === 'failed_fallback_to_email' || functionResult.fallback === 'email') {
+        text = 'I\'ll email you the booking link after our call instead. Is there anything else I can help you with?';
+      } else {
+        text = 'I\'ll email you the booking link after our call. Is there anything else I can help you with?';
+      }
     }
     if (text) {
       convo.push({ role: 'assistant', content: text });
