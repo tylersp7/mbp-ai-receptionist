@@ -3,6 +3,7 @@
   "version": "0.2.0",
   "type": "module",
   "main": "src/server.js",
+  "engines": { "node": "22.x" },
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "NODE_ENV=production node src/server.js"

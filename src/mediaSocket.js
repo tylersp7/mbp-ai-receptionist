@@ -152,7 +152,7 @@ export function makeMediaSocket(ws) {
         } catch (e) {
           console.error('[sendSummaryEmail] deferred error', e);
         }
-      }, SUMMARY_GRACE_MS);
+      }, Number(process.env.SUMMARY_GRACE_MS || 20000));
     }
   });
 

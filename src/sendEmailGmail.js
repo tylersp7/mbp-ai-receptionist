@@ -28,14 +28,18 @@ function buildTransport() {
   throw new Error('No Gmail credentials found. Provide OAuth2 or App Password envs.');
 }
 
-const transporter = buildTransport();
-
+let transporter;
+function ensureTransport() { if (!transporter) transporter = buildTransport(); return transporter; }
+ 
 export async function sendEmail({ subject, html }) {
-  const info = await transporter.sendMail({
-    from: process.env.GMAIL_USER,
-    to: process.env.EMAIL_TO,
-    subject,
-    html
-  });
-  return info;
+  if (process.env.DISABLE_EMAIL === 'true') {
+    console.warn('[email] disabled via env'); return null;
+  }
+  try {
+    const t = ensureTransport();
+    return await t.sendMail({ from: process.env.GMAIL_USER, to: process.env.EMAIL_TO, subject, html });
+  } catch (e) {
+    console.error('[email] send error (non-fatal)', e);
+    return null;
+  }
 }

@@ -1,6 +1,17 @@
 import twilio from 'twilio';
 
 export default function twilioWebhook(req, res) {
+  // Verify the request signature (security)
+  const signature = req.headers['x-twilio-signature'];
+  const ok = twilio.validateRequest(
+    process.env.TWILIO_AUTH_TOKEN,
+    signature,
+    `${process.env.PUBLIC_BASE_URL}/twilio/voice`,
+    req.body
+  );
+  if (!ok) return res.status(403).send('Invalid signature');
+
+
   const VoiceResponse = twilio.twiml.VoiceResponse;
   const twiml = new VoiceResponse();
   const connect = twiml.connect();
