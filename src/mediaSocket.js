@@ -1,34 +1,49 @@
+// src/mediaSocket.js
 import { createClient, LiveTranscriptionEvents } from '@deepgram/sdk';
 import { makeLLM } from './llm.js';
 import { sendEmail } from './sendEmailGmail.js';
 import { sendSMS } from './sms.js';
 import twilio from 'twilio';
-import { enqueueSay, hasGreeted, setGreeted, convoRef, cancelSummary, scheduleSummary, wasSummarySent, markSummarySent, transcriptRef } from './session.js';
+import {
+  enqueueSay,
+  hasGreeted,
+  setGreeted,
+  convoRef,
+  cancelSummary,
+  scheduleSummary,
+  wasSummarySent,
+  markSummarySent,
+  transcriptRef
+} from './session.js';
 
 const deepgram = createClient(process.env.DEEPGRAM_API_KEY);
 const twilioClient = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
-const SUMMARY_GRACE_MS = Number(process.env.SUMMARY_GRACE_MS || 20000);  // email after last WS closes
-const REPLY_IDLE_MS   = Number(process.env.REPLY_IDLE_MS   || 15000);   // wrap-up if caller is silent
 
+// Tunables via env
+const SUMMARY_GRACE_MS = Number(process.env.SUMMARY_GRACE_MS || 20000); // wait after WS close to email summary
+const REPLY_IDLE_MS    = Number(process.env.REPLY_IDLE_MS    || 15000); // auto wrap-up after our last line
 
 export function makeMediaSocket(ws) {
   let callId = null;
-  let sTranscript = null;      // shared transcript (per CallSid)
-  let lead = { name: null, email: null, company: null, volume: null, tool: null, phone: null, intent: null };
+  let sTranscript = null; // shared (per CallSid) transcript array from session
+  let lead = { name: null, email: null, company: null, phone: null, intent: null };
   let closed = false;
-  let keepAlive;  // Deepgram v3: keep-alive during long silences
+  let keepAlive;
   let callerNumber = null;
-  let replyTimer = null;
+  let replyTimer = null; // per-call idle timer
 
-  +  // --- reply idle helpers must be inside to access replyTimer & speakText ---
+  // --- helpers that must close over replyTimer & speakText ---
+
   function clearReplyTimer() {
     try { if (replyTimer) clearTimeout(replyTimer); } catch {}
     replyTimer = null;
   }
+
   async function speakFinal(line) {
-    // speak and hang up in one turn
+    // speak and hang up in a single turn
     await speakText(line, { final: true });
   }
+
   function resetReplyTimer() {
     clearReplyTimer();
     replyTimer = setTimeout(() => {
@@ -36,33 +51,6 @@ export function makeMediaSocket(ws) {
         .catch(e => console.error('[idle wrap-up] error', e));
     }, REPLY_IDLE_MS);
   }
-
-  // Open Deepgram live transcription (v3)
-  const dg = deepgram.listen.live({
-    model: 'nova-3',
-    punctuate: true,
-    interim_results: true,
-    encoding: 'mulaw',      // Twilio sends μ-law 8kHz
-    sample_rate: 8000
-  });
-
-  // LLM brain
-  const llm = makeLLM({
-    onSay: async (text, opts) => {
-      if (sTranscript) sTranscript.push({ from: 'ai', text });
-      await speakText(text, opts);
-      // Start/reset "awaiting reply" timer after we speak
-      resetReplyTimer();      
-    },
-    onHangup: () => safeClose(ws),
-    onLead: (fields) => Object.assign(lead, fields),
-    onSendSMS: async (to) => {
-      const dest = to || callerNumber;
-      if (!dest) { console.warn('[SMS] missing destination number'); return; }
-      const url = process.env.BOOKING_URL || 'https://mybookkeepingpro.com/contact/';
-      await sendSMS({ to: dest, body: `Thanks for calling My Bookkeeping Pro! Book a time here: ${url}` });
-    }
-  }, { convoRef: null /* set after we know callId */ });
 
   // Speak by redirecting the live call to TwiML /twilio/say (turn-based)
   async function speakText(text, opts = {}) {
@@ -82,13 +70,40 @@ export function makeMediaSocket(ws) {
     }
   }
 
-  // Deepgram v3 events
+  // Open Deepgram live transcription (v3)
+  const dg = deepgram.listen.live({
+    model: 'nova-3',
+    punctuate: true,
+    interim_results: true,
+    encoding: 'mulaw',      // Twilio sends μ-law 8kHz
+    sample_rate: 8000
+  });
+
+  // LLM brain
+  const llm = makeLLM({
+    onSay: async (text, opts) => {
+      if (sTranscript) sTranscript.push({ from: 'ai', text });
+      await speakText(text, opts);
+      resetReplyTimer(); // whenever we speak, wait for a reply
+    },
+    onHangup: () => safeClose(ws),
+    onLead: (fields) => {
+      Object.assign(lead, fields);
+      console.log('[Lead updated]', lead);
+    },
+    onSendSMS: async (to) => {
+      const dest = to || callerNumber;
+      if (!dest) { console.warn('[SMS] missing destination number'); return; }
+      const url = process.env.BOOKING_URL || 'https://mybookkeepingpro.com/contact/';
+      await sendSMS({ to: dest, body: `Thanks for calling My Bookkeeping Pro! Book a time here: ${url}` });
+    }
+  }, { convoRef: null /* set after we know callId */ });
+
+  // Deepgram events
   dg.on(LiveTranscriptionEvents.Open, () => {
     console.log('Deepgram: open');
     keepAlive = setInterval(() => {
-      try {
-        if (dg.getReadyState && dg.getReadyState() === 1) dg.keepAlive();
-      } catch {}
+      try { if (dg.getReadyState && dg.getReadyState() === 1) dg.keepAlive(); } catch {}
     }, 8000);
   });
 
@@ -97,9 +112,14 @@ export function makeMediaSocket(ws) {
     const text = alt?.transcript?.trim();
     if (!text) return;
     if (msg.speech_final) {
-      // Caller replied → cancel idle wrap-up
-      clearReplyTimer();      
+      clearReplyTimer(); // caller responded
       if (sTranscript) sTranscript.push({ from: 'caller', text, final: true });
+      // Optional: explicit hang-up phrase from caller
+      if (/\b(hang up|goodbye|that’s all|that is all)\b/i.test(text)) {
+        speakFinal('Thanks for calling. Goodbye.').catch(() => {});
+        return;
+      }
+      // Let LLM handle the turn
       llm.hear(text);
     }
   });
@@ -112,31 +132,34 @@ export function makeMediaSocket(ws) {
     try {
       const json = JSON.parse(msg.toString());
       switch (json.event) {
-      case 'start':
-        callId = json.start?.callSid;
-        callerNumber = json.start?.customParameters?.from || callerNumber;
-        if (callerNumber && !lead.phone) lead.phone = callerNumber;  // default phone
-        console.log('[Twilio start]', callId);
-        // bind shared arrays now that we have callId
-        if (!sTranscript) sTranscript = transcriptRef(callId);        
-        // bind shared convo now that we have callId
-        if (!llm._bound) {
-          llm._bound = true;
-          // swap llm convo reference to shared session array
-          // (llm uses the array we pass; we replace its internal reference)
-          const sConvo = convoRef(callId);
-          if (llm.__setConvo) llm.__setConvo(sConvo);
+        case 'start': {
+          callId = json.start?.callSid;
+          callerNumber = json.start?.customParameters?.from || callerNumber;
+          if (callerNumber && !lead.phone) lead.phone = callerNumber; // default phone
+          console.log('[Twilio start]', callId);
+
+          // bind shared arrays now that we have callId
+          if (!sTranscript) sTranscript = transcriptRef(callId);
+
+          // bind shared convo once
+          if (!llm._bound) {
+            llm._bound = true;
+            const sConvo = convoRef(callId);
+            if (llm.__setConvo) llm.__setConvo(sConvo);
+          }
+
+          // cancel any pending summary (we're reconnecting) and idle
+          cancelSummary(callId);
+          clearReplyTimer();
+
+          if (!hasGreeted(callId)) {
+            setGreeted(callId);
+            await llm.start(); // speak + record the greeting in convo
+          } else {
+            console.log('[Resume] stream re-opened; no greeting');
+          }
+          break;
         }
-        // cancel any pending summary (we're reconnecting)
-        cancelSummary(callId);
-        clearReplyTimer(); // don't auto-wrap while we're reconnecting
-        if (!hasGreeted(callId)) {
-          setGreeted(callId);
-          await llm.start();      // speak + record the greeting in convo
-        } else {
-          console.log('[Resume] stream re-opened; no greeting');
-        }
-        break;
         case 'media': {
           // Base64 μ-law@8kHz → raw bytes to Deepgram v3
           const audioB64 = json.media.payload;
@@ -160,7 +183,8 @@ export function makeMediaSocket(ws) {
     closed = true;
     try { dg.finish && dg.finish(); } catch {}
     try { clearInterval(keepAlive); } catch {}
-    // allow a few seconds to see if Twilio reconnects; then send once
+
+    // Allow time for Twilio to reconnect for the next turn; then send once
     if (callId && !wasSummarySent(callId)) {
       scheduleSummary(callId, async () => {
         try {
@@ -190,15 +214,23 @@ async function safeClose(ws) {
 async function sendSummaryEmail({ callId, transcript, lead }) {
   const { buildSummaryText, successPassFail } = await import('./prompts.js');
   const fullText = (transcript || []).map(t => `${t.from}: ${t.text}`).join('\n');
-  const summary = await buildSummaryText(fullText, lead);
-  const pass = await successPassFail(fullText, lead);
-  const subject = `AI Receptionist — ${lead?.name || 'Unknown'} — ${pass ? 'PASS' : 'NEEDS REVIEW'} (${callId || ''})`;
+  const summary = fullText.trim()
+    ? await buildSummaryText(fullText, lead)
+    : 'No transcript available. Caller may have disconnected early or transcription failed.';
+  const pass = fullText.trim() ? await successPassFail(fullText, lead) : false;
+  const subject = `[AI Receptionist] ${lead?.name || 'No Name'} – ${lead?.intent || 'No Intent'} – ${pass ? 'PASS' : 'NEEDS REVIEW'} (${callId || ''})`;
   const html = `
   <h2>Call Summary (${pass ? 'PASS' : 'NEEDS REVIEW'})</h2>
-  <pre style="white-space:pre-wrap">${summary}</pre>
+  <p>${summary.replace(/\n/g, '<br/>')}</p>
   <hr/>
-  <h3>Lead</h3>
-  <pre style="white-space:pre-wrap">${JSON.stringify(lead, null, 2)}</pre>
+  <h3>Lead Info</h3>
+  <ul>
+    <li><strong>Name:</strong> ${lead.name || '—'}</li>
+    <li><strong>Email:</strong> ${lead.email || '—'}</li>
+    <li><strong>Company:</strong> ${lead.company || '—'}</li>
+    <li><strong>Phone:</strong> ${lead.phone || '—'}</li>
+    <li><strong>Intent:</strong> ${lead.intent || '—'}</li>
+  </ul>
   <hr/>
   <h3>Transcript</h3>
   <pre style="white-space:pre-wrap">${fullText}</pre>
