@@ -71,7 +71,7 @@ export function makeMediaSocket(ws) {
     replyTimer = setTimeout(() => {
       console.log('[Timer] timeout triggered - no response received');
       waitingForResponse = false;
-      speakFinal('Thanks for calling. We\'ll follow up shortly. Goodbye.')
+      speakFinal('Thanks for calling. We'll follow up shortly. Goodbye.')
         .catch(e => console.error('[idle wrap-up] error', e));
     }, ms);
   }
@@ -184,7 +184,11 @@ export function makeMediaSocket(ws) {
     },
     onSendSMS: async (to) => {
       const dest = to || callerNumber;
-      if (!dest) { console.warn('[SMS] missing destination number'); return; }
+      if (!dest) { 
+        console.warn('[SMS] missing destination number, caller:', callerNumber); 
+        return; 
+      }
+      console.log('[SMS] sending to:', dest);
       const url = process.env.BOOKING_URL || 'https://mybookkeepingpro.com/contact/';
       await sendSMS({ to: dest, body: `Thanks for calling My Bookkeeping Pro! Book a time here: ${url}` });
     }
@@ -250,9 +254,10 @@ export function makeMediaSocket(ws) {
       switch (json.event) {
         case 'start': {
           callId = json.start?.callSid;
-          callerNumber = json.start?.customParameters?.from || callerNumber;
+          console.log('[Debug] Full start event:', JSON.stringify(json.start, null, 2));
+          callerNumber = json.start?.customParameters?.from || json.start?.from || callerNumber;
           if (callerNumber && !lead.phone) lead.phone = callerNumber;
-          console.log('[Twilio start]', callId);
+          console.log('[Twilio start]', callId, 'from:', callerNumber);
 
           // Bind shared arrays
           if (!sTranscript) sTranscript = transcriptRef(callId);
