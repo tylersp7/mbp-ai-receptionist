@@ -71,7 +71,7 @@ export function makeMediaSocket(ws) {
     replyTimer = setTimeout(() => {
       console.log('[Timer] timeout triggered - no response received');
       waitingForResponse = false;
-      speakFinal('Thanks for calling. We'll follow up shortly. Goodbye.')
+      speakFinal('Thanks for calling. We\'ll follow up shortly. Goodbye.')
         .catch(e => console.error('[idle wrap-up] error', e));
     }, ms);
   }
