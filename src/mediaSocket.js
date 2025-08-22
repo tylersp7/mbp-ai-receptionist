@@ -20,9 +20,10 @@ const deepgram = createClient(process.env.DEEPGRAM_API_KEY);
 const twilioClient = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
 
 // Tunables via env
-const SUMMARY_GRACE_MS = Number(process.env.SUMMARY_GRACE_MS || 20000); // wait after WS close to email summary
-const REPLY_IDLE_MS    = Number(process.env.REPLY_IDLE_MS    || 25000); // auto wrap-up after our last line
- 
+const SUMMARY_GRACE_MS      = Number(process.env.SUMMARY_GRACE_MS      || 20000); // wait after WS close to email summary
+const REPLY_IDLE_MS         = Number(process.env.REPLY_IDLE_MS         || 25000); // default idle window
+const REPLY_IDLE_EMAIL_MS   = Number(process.env.REPLY_IDLE_EMAIL_MS   || 60000); // extra time for spelling emails
+
 export function makeMediaSocket(ws) {
   let callId = null;
   let sTranscript = null; // shared (per CallSid) transcript array from session
@@ -44,16 +45,18 @@ export function makeMediaSocket(ws) {
     if (ending) return;
     ending = true;
     clearReplyTimer();
+    // record the final line in the transcript for the email
+    if (sTranscript) sTranscript.push({ from: 'ai', text: line, final: true });    
     await speakText(line, { final: true });
   }
 
-  function resetReplyTimer() {
+  function resetReplyTimer(ms = REPLY_IDLE_MS) {
     clearReplyTimer();
     if (ending) return;
     replyTimer = setTimeout(() => {
       speakFinal('Thanks for calling. We’ll follow up shortly. Goodbye.')
         .catch(e => console.error('[idle wrap-up] error', e));
-    }, REPLY_IDLE_MS);
+    }, ms);
   }
 
   // Speak by redirecting the live call to TwiML /twilio/say (turn-based)
@@ -88,8 +91,15 @@ export function makeMediaSocket(ws) {
     onSay: async (text, opts) => {
       if (sTranscript) sTranscript.push({ from: 'ai', text });
       if (opts?.final) ending = true;
+      // If we're already ending, ignore non-final speech to avoid 21220 errors / reordering
+      if (ending && !opts?.final) {
+        console.log('[onSay] drop non-final because ending=true');
+        return;
+      }
+      // longer grace when we ask for emails (spelling takes time)
+      const askedForEmail = /email|e-mail|spell|@|gmail|yahoo|outlook|dot\s+com/i.test(text);
       await speakText(text, opts);
-      if (!opts?.final) resetReplyTimer(); // only start timer if we expect a reply
+      if (!opts?.final) resetReplyTimer(askedForEmail ? REPLY_IDLE_EMAIL_MS : REPLY_IDLE_MS);
     },
     onHangup: () => safeClose(ws),
     onLead: (fields) => {
@@ -151,7 +161,7 @@ export function makeMediaSocket(ws) {
           // cancel any pending summary (we're reconnecting) and idle
           cancelSummary(callId);
           clearReplyTimer();
-          ending = false; // stream reopened; we are not ending yet
+          // Do NOT force ending=false here; if we are ending, let it complete
 
           if (!hasGreeted(callId)) {
             setGreeted(callId);

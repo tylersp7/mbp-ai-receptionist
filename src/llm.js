@@ -8,26 +8,27 @@ export function makeLLM(handlers, options = {}) {
   const state = { started: false };
   // Use shared convo ref from session so it survives stream reconnects
   let convo = options.convoRef || [];
+  // Track what we’ve captured (for hang_up guard & general logic)
+  const leadState = { name: null, email: null, company: null, phone: null, intent: null };
+  let lastUserText = '';
 
   const hang = () => handlers.onHangup && handlers.onHangup();
-  const requestHangup = (text) => handlers.onRequestHangup && handlers.onRequestHangup(text);
   const lead = (fields) => handlers.onLead && handlers.onLead(fields);
   const sendSMS = (to) => handlers.onSendSMS && handlers.onSendSMS(to);
   
   const say = async (text, opts={}) => handlers.onSay && handlers.onSay(text, opts);
 
-  // Keep only the first question (or first sentence) so the bot never asks multiple at once
+  // Keep only the first question (or first sentence)
   function enforceOneQuestion(s) {
     if (!s) return s;
-    const q = s.indexOf('?');
-    if (q !== -1) return s.slice(0, q + 1).trim();
-    const dot = s.indexOf('.');
-    if (dot !== -1) return s.slice(0, dot + 1).trim();
+    const q = s.indexOf('?'); if (q !== -1) return s.slice(0, q + 1).trim();
+    const dot = s.indexOf('.'); if (dot !== -1) return s.slice(0, dot + 1).trim();
     return s.split('\n')[0].slice(0, 240).trim();
-  }  
+  }
 
   const run = async (userText) => {
     convo.push({ role: 'user', content: userText });
+    lastUserText = userText || '';
     const toolSpec = [
       {
         type: 'function',
@@ -80,23 +81,46 @@ export function makeLLM(handlers, options = {}) {
     if (msg.tool_calls && msg.tool_calls.length) {
       for (const call of msg.tool_calls) {
         if (call.function.name === 'lead_capture') {
-          try { lead(JSON.parse(call.function.arguments)); } catch {}
+          try {
+            const data = JSON.parse(call.function.arguments || '{}');
+            // update outer lead (session/email) + our local guard state
+            lead(data);
+            Object.assign(leadState, data);
+            // reflect tool result in transcript so the model “sees” it next turn
+            convo.push({ role: 'function', name: 'lead_capture', content: JSON.stringify(data) });
+          } catch {}
         }
         if (call.function.name === 'send_booking_sms') {
-          try { const { to } = JSON.parse(call.function.arguments); sendSMS(to); didSendSMS = true; } catch {}
+          try {
+            const { to } = JSON.parse(call.function.arguments || '{}');
+            sendSMS(to);
+            didSendSMS = true;
+            // reflect tool result in transcript so the fallback line can trigger
+            convo.push({ role: 'function', name: 'send_booking_sms', content: JSON.stringify({ to }) });
+          } catch {}
         }
         if (call.function.name === 'hang_up') {
+          // Guard against premature hangups.
+          const looksLikeOwnerOrSales = /\b(owner|sales|marketing|robocall|auto(?:mated)?|press\s+1|transfer)\b/i.test(lastUserText || '');
+          const okToEnd = !!(leadState.name && (leadState.intent || looksLikeOwnerOrSales));
+          if (!okToEnd) {
+            const soft = 'I can help with that. First, may I have your name so we can follow up?';
+            convo.push({ role: 'assistant', content: soft });
+            await say(soft);
+            return; // don’t process further tool calls this turn
+          }
           const line = 'Thanks, we’re not interested. Please remove us from your list. Goodbye.';
           convo.push({ role: 'assistant', content: line });
-          await say(line, { final: true });  // speak and hang up in one TwiML
+          await say(line, { final: true }); // speak and hang up in one turn
           return hang();
         }
       }
     }
 
     let text = enforceOneQuestion(msg.content?.trim());
-    if (!text && didSendSMS) {
-      text = 'Just sent you the booking link by text. Is there anything else I can help you with?';
+    // Fallback if a tool ran but the assistant produced no text (e.g., after SMS)
+    if (!text && (didSendSMS || (convo.at(-1)?.role === 'function' && convo.at(-1)?.name === 'send_booking_sms'))) {
+      text = 'I just texted you the booking link. Is there anything else I can help you with?';
     }
     if (text) {
       convo.push({ role: 'assistant', content: text });
