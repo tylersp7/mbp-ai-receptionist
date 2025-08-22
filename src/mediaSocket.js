@@ -20,6 +20,23 @@ export function makeMediaSocket(ws) {
   let callerNumber = null;
   let replyTimer = null;
 
+  +  // --- reply idle helpers must be inside to access replyTimer & speakText ---
+  function clearReplyTimer() {
+    try { if (replyTimer) clearTimeout(replyTimer); } catch {}
+    replyTimer = null;
+  }
+  async function speakFinal(line) {
+    // speak and hang up in one turn
+    await speakText(line, { final: true });
+  }
+  function resetReplyTimer() {
+    clearReplyTimer();
+    replyTimer = setTimeout(() => {
+      speakFinal('Thanks for calling. We’ll follow up shortly. Goodbye.')
+        .catch(e => console.error('[idle wrap-up] error', e));
+    }, REPLY_IDLE_MS);
+  }
+
   // Open Deepgram live transcription (v3)
   const dg = deepgram.listen.live({
     model: 'nova-3',
@@ -152,7 +169,7 @@ export function makeMediaSocket(ws) {
         } catch (e) {
           console.error('[sendSummaryEmail] deferred error', e);
         }
-      }, Number(process.env.SUMMARY_GRACE_MS || 20000));
+      }, SUMMARY_GRACE_MS);
     }
   });
 
@@ -163,24 +180,6 @@ export function makeMediaSocket(ws) {
     try { dg.finish && dg.finish(); } catch {}
     try { clearInterval(keepAlive); } catch {}
   };
-}
-
-function clearReplyTimer() {
-  // safe even if null
-  try { clearTimeout(replyTimer); } catch {}
-  replyTimer = null;
-}
-
-function resetReplyTimer() {
-  clearReplyTimer();
-  replyTimer = setTimeout(async () => {
-    // No caller speech after REPLY_IDLE_MS → polite close and hang up
-    try {
-      await speakFinal('Thanks for calling. We’ll follow up shortly. Goodbye.');
-    } catch (e) {
-      console.error('[idle wrap-up] error', e);
-    }
-  }, REPLY_IDLE_MS);
 }
 
 async function safeClose(ws) {
@@ -205,11 +204,4 @@ async function sendSummaryEmail({ callId, transcript, lead }) {
   <pre style="white-space:pre-wrap">${fullText}</pre>
   `;
   await sendEmail({ subject, html });
-}
-
-// helper: speak and hang up in one step
-async function speakFinal(line) {
-  // delegate to speakText with final flag, but ensure it exists in current closure
-  // (Render uses a single module instance, so speakText is in scope above)
-  return speakText(line, { final: true });
 }
