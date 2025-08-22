@@ -11,6 +11,8 @@ export function makeLLM(handlers, options = {}) {
   // Track what we’ve captured (for hang_up guard & general logic)
   const leadState = { name: null, email: null, company: null, phone: null, intent: null };
   let lastUserText = '';
+  // Track if we delivered the booking link (e.g., by SMS)
+  let bookingDelivered = false;  
 
   const hang = () => handlers.onHangup && handlers.onHangup();
   const lead = (fields) => handlers.onLead && handlers.onLead(fields);
@@ -95,21 +97,25 @@ export function makeLLM(handlers, options = {}) {
             const { to } = JSON.parse(call.function.arguments || '{}');
             sendSMS(to);
             didSendSMS = true;
+            bookingDelivered = true;
             // reflect tool result in transcript so the fallback line can trigger
             convo.push({ role: 'function', name: 'send_booking_sms', content: JSON.stringify({ to }) });
           } catch {}
         }
         if (call.function.name === 'hang_up') {
-          // Guard against premature hangups.
-          const looksLikeOwnerOrSales = /\b(owner|sales|marketing|robocall|auto(?:mated)?|press\s+1|transfer)\b/i.test(lastUserText || '');
-          const okToEnd = !!(leadState.name && (leadState.intent || looksLikeOwnerOrSales));
+          // Only end if clearly spam OR caller says they’re done OR we’ve delivered the booking link.
+          const looksLikeOwnerOrSales = /\b(sales|marketing|robocall|auto(?:mated)?|press\s*1|transfer)\b/i.test(lastUserText || '');
+          const callerSaysDone = /\b(no( thanks)?|nothing else|that('s| is) all|we('re| are) good|all set|bye|goodbye|thanks,? (bye|goodbye))\b/i.test(lastUserText || '');
+          // Require core lead info for regular calls
+          const coreCaptured = !!(leadState.name && leadState.intent && leadState.email);
+          const okToEnd = looksLikeOwnerOrSales || (coreCaptured && (callerSaysDone || bookingDelivered));
           if (!okToEnd) {
-            const soft = 'I can help with that. First, may I have your name so we can follow up?';
-            convo.push({ role: 'assistant', content: soft });
-            await say(soft);
-            return; // don’t process further tool calls this turn
+            // Ignore premature hang_up; let the normal flow continue.
+            continue;
           }
-          const line = 'Thanks, we’re not interested. Please remove us from your list. Goodbye.';
+          const line = looksLikeOwnerOrSales
+            ? 'Thanks, we’re not interested. Please remove us from your list. Goodbye.'
+            : 'Thanks for calling. We’ll follow up shortly. Goodbye.';
           convo.push({ role: 'assistant', content: line });
           await say(line, { final: true }); // speak and hang up in one turn
           return hang();
@@ -119,7 +125,7 @@ export function makeLLM(handlers, options = {}) {
 
     let text = enforceOneQuestion(msg.content?.trim());
     // Fallback if a tool ran but the assistant produced no text (e.g., after SMS)
-    if (!text && (didSendSMS || (convo.at(-1)?.role === 'function' && convo.at(-1)?.name === 'send_booking_sms'))) {
+    if (!text && (didSendSMS || bookingDelivered || (convo.at(-1)?.role === 'function' && convo.at(-1)?.name === 'send_booking_sms'))) {
       text = 'I just texted you the booking link. Is there anything else I can help you with?';
     }
     if (text) {
