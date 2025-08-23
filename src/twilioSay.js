@@ -13,6 +13,8 @@ export default function twilioSay(req, res) {
   twiml.say({ voice: 'Polly.Joanna' }, text);
 
   if (isFinal) {
+    // Add a 1-second pause before hanging up to let the goodbye message complete
+    twiml.pause({ length: 1 });
     twiml.hangup();
   } else {
     const connect = twiml.connect();

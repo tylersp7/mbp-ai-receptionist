@@ -188,20 +188,25 @@ export function makeMediaSocket(ws) {
 
       // Set new timer AFTER successful redirect (only if not final)
       if (!opts.final) {
+        // Detect what type of question/statement was asked to set appropriate timeout
+        const askedForName = /\b(name|who.*calling|may i ask who)\b/i.test(text);
         const askedForEmail = /email|e-mail|spell|@|gmail|yahoo|outlook|dot\s*com/i.test(text);
         const askedAQuestion = /\?\s*$/.test(text) || /^(what|which|when|how|who|where|may i|can i|could you|would you|could i|is|are|do|does)/i.test(text.trim());
         const expectingShortAnswer = /\b(yes or no|correct|right|spell|your (name|email|phone|company))\b/i.test(text);
         
         let ms = REPLY_IDLE_MS;
-        if (askedForEmail) {
+        // Name and email questions need longer timeouts to prevent pausing
+        if (askedForName) {
+          ms = REPLY_IDLE_EMAIL_MS; // Give more time for name responses
+        } else if (askedForEmail) {
           ms = REPLY_IDLE_EMAIL_MS;
         } else if (expectingShortAnswer) {
-          ms = REPLY_IDLE_QUESTION_MS / 2; // Shorter timeout for yes/no questions
+          ms = REPLY_IDLE_QUESTION_MS;
         } else if (askedAQuestion) {
           ms = REPLY_IDLE_QUESTION_MS;
         }
         
-        console.log(`[Timer] Setting ${ms}ms timer for ${askedForEmail ? 'email' : expectingShortAnswer ? 'short answer' : askedAQuestion ? 'question' : 'statement'}`);
+        console.log(`[Timer] Setting ${ms}ms timer for ${askedForName ? 'name' : askedForEmail ? 'email' : expectingShortAnswer ? 'short answer' : askedAQuestion ? 'question' : 'statement'}`);
         resetReplyTimer(ms);
       }
       

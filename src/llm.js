@@ -215,9 +215,26 @@ export function makeLLM(handlers, options = {}) {
         text = 'I\'ll email you the booking link after our call. Is there anything else I can help you with?';
       }
     }
+    
+    // Check if this is a goodbye message that needs hang_up
+    const isGoodbyeMessage = text && /\b(thanks for calling|we'?ll follow up shortly|goodbye|have a (great|good|nice) day)\b/i.test(text);
+    const callerSaidGoodbye = /\b(no( thanks)?|nothing else|that('s| is) all|we('re| are) good|all set|bye|goodbye|thanks,? (bye|goodbye)|thank you)\b/i.test(lastUserText || '');
+    const currentLeadState = getLeadState();
+    const hasBasicInfo = !!(currentLeadState.name && currentLeadState.email);
+    
     if (text) {
       convo.push({ role: 'assistant', content: text });
-      await say(text);
+      
+      // If this is a goodbye message and we have basic info, say it as final and hang up
+      if (isGoodbyeMessage && hasBasicInfo && callerSaidGoodbye && !endedOnce) {
+        endedOnce = true;
+        await say(text, { final: true });
+        // Add a 1-second delay before hanging up
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        return hang();
+      } else {
+        await say(text);
+      }
     }
   };
   

@@ -40,3 +40,4 @@ The system requires extensive environment configuration including Twilio credent
 - Includes graceful shutdown handling for PaaS environments
 - Session data stored in memory with TTL cleanup
 - All external service integrations are error-resilient
+Use git push origin master to use web auth pushing to git which will auto deploy to Render
