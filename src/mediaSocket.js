@@ -21,6 +21,8 @@ import {
   isBookingDelivered,
   markBookingDelivered
 } from './session.js';
+import { sanitize } from './utils/sanitizer.js';
+import { withRetry, retryConfigs } from './utils/retryHandler.js';
 
 const deepgram = createClient(process.env.DEEPGRAM_API_KEY);
 const twilioClient = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
@@ -102,10 +104,13 @@ export function makeMediaSocket(ws) {
     enqueueSay(callId, text);
     
     try {
-      await twilioClient.calls(callId).update({
-        method: 'POST',
-        url: `${process.env.PUBLIC_BASE_URL}/twilio/say?sid=${encodeURIComponent(callId)}${opts.final ? '&final=1' : ''}`
-      });
+      await withRetry(
+        () => twilioClient.calls(callId).update({
+          method: 'POST',
+          url: `${process.env.PUBLIC_BASE_URL}/twilio/say?sid=${encodeURIComponent(callId)}${opts.final ? '&final=1' : ''}`
+        }),
+        retryConfigs.twilio
+      );
       
       console.log('[Twilio redirect] queued phrase and redirected:', text);
       
@@ -184,9 +189,18 @@ export function makeMediaSocket(ws) {
     onLead: (fields) => {
       if (!callId) return;
       console.log('[Debug] onLead received fields:', fields);
+      
+      // Sanitize lead data before storing
+      const sanitizedFields = {};
+      if (fields.name) sanitizedFields.name = sanitize.name(fields.name);
+      if (fields.email) sanitizedFields.email = sanitize.email(fields.email);
+      if (fields.company) sanitizedFields.company = sanitize.company(fields.company);
+      if (fields.phone) sanitizedFields.phone = sanitize.phone(fields.phone);
+      if (fields.intent) sanitizedFields.intent = sanitize.intent(fields.intent);
+      
       const currentLead = getLeadData(callId);
       console.log('[Debug] current lead before update:', { ...currentLead });
-      const updatedLead = updateLeadData(callId, fields);
+      const updatedLead = updateLeadData(callId, sanitizedFields);
       console.log('[Lead updated]', updatedLead);
     },
     onSendSMS: async (to) => {
@@ -277,13 +291,16 @@ export function makeMediaSocket(ws) {
           // Capture phone number from first connection, persist it  
           const incomingPhone = json.start?.customParameters?.from;
           if (incomingPhone && callId) {
-            const storedNumber = setCallerNumber(callId, incomingPhone);
-            console.log('[Phone] captured caller number:', storedNumber);
-            // Store phone number in lead data if not already set
-            const currentLead = getLeadData(callId);
-            if (!currentLead.phone) {
-              updateLeadData(callId, { phone: storedNumber });
-              console.log('[Phone] stored in lead data:', storedNumber);
+            const sanitizedPhone = sanitize.phone(incomingPhone);
+            if (sanitizedPhone) {
+              const storedNumber = setCallerNumber(callId, sanitizedPhone);
+              console.log('[Phone] captured caller number:', storedNumber);
+              // Store phone number in lead data if not already set
+              const currentLead = getLeadData(callId);
+              if (!currentLead.phone) {
+                updateLeadData(callId, { phone: storedNumber });
+                console.log('[Phone] stored in lead data:', storedNumber);
+              }
             }
           }
           const callerNumber = callId ? getCallerNumber(callId) : null;
@@ -376,27 +393,36 @@ async function safeClose(ws) {
 async function sendSummaryEmail({ callId, transcript, lead }) {
   console.log('[Email] lead data:', JSON.stringify(lead, null, 2));
   const { buildSummaryText, successPassFail } = await import('./prompts.js');
-  const fullText = (transcript || []).map(t => `${t.from}: ${t.text}`).join('\n');
+  const fullText = sanitize.transcript((transcript || []).map(t => `${t.from}: ${t.text}`).join('\n'));
   const summary = fullText.trim()
     ? await buildSummaryText(fullText, lead)
     : 'No transcript available. Caller may have disconnected early or transcription failed.';
   const pass = fullText.trim() ? await successPassFail(fullText, lead) : false;
+  
+  // Escape HTML in lead data to prevent injection
+  const escapeHtml = (str) => String(str || '—')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+  
   const subject = `[AI Receptionist] ${lead?.name || 'No Name'} – ${lead?.intent || 'No Intent'} – ${pass ? 'PASS' : 'NEEDS REVIEW'} (${callId || ''})`;
   const html = `
   <h2>Call Summary (${pass ? 'PASS' : 'NEEDS REVIEW'})</h2>
-  <p>${summary.replace(/\n/g, '<br/>')}</p>
+  <p>${escapeHtml(summary).replace(/\n/g, '<br/>')}</p>
   <hr/>
   <h3>Lead Info</h3>
   <ul>
-    <li><strong>Name:</strong> ${lead.name || '—'}</li>
-    <li><strong>Email:</strong> ${lead.email || '—'}</li>
-    <li><strong>Company:</strong> ${lead.company || '—'}</li>
-    <li><strong>Phone:</strong> ${lead.phone || '—'}</li>
-    <li><strong>Intent:</strong> ${lead.intent || '—'}</li>
+    <li><strong>Name:</strong> ${escapeHtml(lead.name)}</li>
+    <li><strong>Email:</strong> ${escapeHtml(lead.email)}</li>
+    <li><strong>Company:</strong> ${escapeHtml(lead.company)}</li>
+    <li><strong>Phone:</strong> ${escapeHtml(lead.phone)}</li>
+    <li><strong>Intent:</strong> ${escapeHtml(lead.intent)}</li>
   </ul>
   <hr/>
   <h3>Transcript</h3>
-  <pre style="white-space:pre-wrap">${fullText}</pre>
+  <pre style="white-space:pre-wrap">${escapeHtml(fullText)}</pre>
   `;
   await sendEmail({ subject, html });
 }

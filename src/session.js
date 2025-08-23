@@ -1,9 +1,21 @@
 // src/session.js
 export const sessions = new Map();
 
+// Maximum number of sessions to prevent memory exhaustion
+const MAX_SESSIONS = 1000;
+const SESSION_WARNING_THRESHOLD = 800;
+
 export function getSession(callSid) {
   let s = sessions.get(callSid);
   if (!s) {
+    // Check session limit
+    if (sessions.size >= MAX_SESSIONS) {
+      console.error('[Session] MAX_SESSIONS limit reached, cleaning old sessions');
+      cleanupOldestSessions();
+    } else if (sessions.size >= SESSION_WARNING_THRESHOLD) {
+      console.warn(`[Session] High session count: ${sessions.size}`);
+    }
+    
     s = {
       sayQueue: [],
       greeted: false,
@@ -15,8 +27,12 @@ export function getSession(callSid) {
       lead: { name: null, email: null, company: null, phone: null, intent: null },
       bookingDelivered: false,
       createdAt: Date.now(),
+      lastActivity: Date.now(),
     };
     sessions.set(callSid, s);
+  } else {
+    // Update last activity
+    s.lastActivity = Date.now();
   }
   return s;
 }
@@ -80,11 +96,48 @@ export function markBookingDelivered(callSid) {
 
 export function wasSummarySent(callSid) { return getSession(callSid).summarySent === true; }
 
-// Optional TTL cleanup to avoid memory growth
+// Session cleanup functions
+function cleanupOldestSessions() {
+  const sortedSessions = Array.from(sessions.entries())
+    .sort((a, b) => (a[1].lastActivity || 0) - (b[1].lastActivity || 0));
+  
+  // Remove oldest 20% of sessions
+  const toRemove = Math.ceil(sessions.size * 0.2);
+  for (let i = 0; i < toRemove && i < sortedSessions.length; i++) {
+    const [sid, session] = sortedSessions[i];
+    // Cancel any pending summary before deletion
+    if (session.summaryTimer) {
+      clearTimeout(session.summaryTimer);
+    }
+    sessions.delete(sid);
+    console.log(`[Session] Removed old session: ${sid}`);
+  }
+}
+
+// Enhanced TTL cleanup with activity-based expiration
 const SESSION_TTL_MS = Number(process.env.SESSION_TTL_MS || 2 * 60 * 60 * 1000); // 2h
+const INACTIVE_TTL_MS = Number(process.env.INACTIVE_TTL_MS || 30 * 60 * 1000); // 30m
+
 setInterval(() => {
   const now = Date.now();
+  let cleaned = 0;
+  
   for (const [sid, s] of sessions.entries()) {
-    if (now - (s.createdAt || 0) > SESSION_TTL_MS) sessions.delete(sid);
+    const age = now - (s.createdAt || 0);
+    const inactivity = now - (s.lastActivity || s.createdAt || 0);
+    
+    // Remove if too old OR inactive for too long
+    if (age > SESSION_TTL_MS || inactivity > INACTIVE_TTL_MS) {
+      // Cancel any pending summary before deletion
+      if (s.summaryTimer) {
+        clearTimeout(s.summaryTimer);
+      }
+      sessions.delete(sid);
+      cleaned++;
+    }
   }
-}, 30 * 60 * 1000).unref();
+  
+  if (cleaned > 0) {
+    console.log(`[Session] Cleaned ${cleaned} expired sessions, ${sessions.size} remaining`);
+  }
+}, 5 * 60 * 1000).unref(); // Run every 5 minutes

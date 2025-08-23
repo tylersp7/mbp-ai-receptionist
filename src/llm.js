@@ -1,8 +1,11 @@
 import { OpenAI } from 'openai';
 import { SYSTEM_PROMPT } from './prompts.js';
 import { FAQS } from './faqs.js';
+import { withRetry, retryConfigs } from './utils/retryHandler.js';
+import { CircuitBreaker } from './utils/circuitBreaker.js';
 
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+const openaiCircuit = new CircuitBreaker(3, 10000, 30000);
 
 export function makeLLM(handlers, options = {}) {
   const state = { started: false };
@@ -78,16 +81,31 @@ export function makeLLM(handlers, options = {}) {
       systemPrompt += `\n\nCALLER CONTEXT:\n- The caller is calling from: ${callerNumber}\n- When asking for phone confirmation, you can reference "the number you're calling from" or mention the specific number.`;
     }
     
-    const res = await openai.chat.completions.create({
-      model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-      temperature: Number(process.env.OPENAI_TEMPERATURE || 0.5),
-      messages: [
-        { role: 'system', content: systemPrompt },
-        ...convo
-      ],
-      tools: toolSpec,
-      tool_choice: 'auto'
-    });
+    const res = await openaiCircuit.execute(
+      () => withRetry(
+        () => openai.chat.completions.create({
+          model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
+          temperature: Number(process.env.OPENAI_TEMPERATURE || 0.5),
+          messages: [
+            { role: 'system', content: systemPrompt },
+            ...convo.slice(-20) // Limit context to prevent token overflow
+          ],
+          tools: toolSpec,
+          tool_choice: 'auto',
+          max_tokens: 500 // Limit response size
+        }),
+        retryConfigs.openai
+      ),
+      // Fallback response if OpenAI is down
+      async () => ({
+        choices: [{
+          message: {
+            content: "I'm having trouble processing that right now. Could you please repeat that?",
+            tool_calls: null
+          }
+        }]
+      })
+    );
 
     const msg = res.choices[0].message;
     let didSendSMS = false;
@@ -102,6 +120,9 @@ export function makeLLM(handlers, options = {}) {
             for (const k of ['name','email','company','phone','intent']) {
               const v = raw?.[k];
               if (v !== undefined && v !== null && String(v).trim() !== '' && String(v).trim() !== '###-###-####') {
+                // Additional validation for specific fields
+                if (k === 'email' && !v.includes('@')) continue;
+                if (k === 'phone' && v.length < 10) continue;
                 patch[k] = String(v).trim();
               }
             }

@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer';
+import { withRetry, retryConfigs } from './utils/retryHandler.js';
 
 function buildTransport() {
   // Prefer OAuth2 if full set provided
@@ -35,11 +36,26 @@ export async function sendEmail({ subject, html }) {
   if (process.env.DISABLE_EMAIL === 'true') {
     console.warn('[email] disabled via env'); return null;
   }
+  
   try {
     const t = ensureTransport();
-    return await t.sendMail({ from: process.env.GMAIL_USER, to: process.env.EMAIL_TO, subject, html });
+    
+    return await withRetry(
+      () => t.sendMail({
+        from: process.env.GMAIL_USER,
+        to: process.env.EMAIL_TO,
+        subject: subject.slice(0, 200), // Limit subject length
+        html: html.slice(0, 500000), // Limit email size to 500KB
+        textEncoding: 'base64'
+      }),
+      retryConfigs.email
+    );
   } catch (e) {
     console.error('[email] send error (non-fatal)', e);
+    // Log critical email failures for monitoring
+    if (e.code === 'EAUTH') {
+      console.error('[email] Authentication failed - check Gmail credentials');
+    }
     return null;
   }
 }
