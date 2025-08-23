@@ -27,11 +27,11 @@ import { withRetry, retryConfigs } from './utils/retryHandler.js';
 const deepgram = createClient(process.env.DEEPGRAM_API_KEY);
 const twilioClient = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
 
-// Timer configurations
+// Timer configurations - increased timeouts to prevent premature disconnection
 const SUMMARY_GRACE_MS = Number(process.env.SUMMARY_GRACE_MS || 20000);
-const REPLY_IDLE_MS = Number(process.env.REPLY_IDLE_MS || 30000);
-const REPLY_IDLE_EMAIL_MS = Number(process.env.REPLY_IDLE_EMAIL_MS || 70000);
-const REPLY_IDLE_QUESTION_MS = Number(process.env.REPLY_IDLE_QUESTION_MS || 45000);
+const REPLY_IDLE_MS = Number(process.env.REPLY_IDLE_MS || 60000); // Increased from 30s to 60s
+const REPLY_IDLE_EMAIL_MS = Number(process.env.REPLY_IDLE_EMAIL_MS || 90000); // Increased from 70s to 90s
+const REPLY_IDLE_QUESTION_MS = Number(process.env.REPLY_IDLE_QUESTION_MS || 75000); // Increased from 45s to 75s
 const CONFIRM_DEBOUNCE_MS = Number(process.env.CONFIRM_DEBOUNCE_MS || 3000);
 
 export function makeMediaSocket(ws) {
@@ -77,9 +77,9 @@ export function makeMediaSocket(ws) {
   }
 
   // Clear timer when we detect ANY speech activity (interim or final)
-  function handleSpeechActivity() {
+  function handleSpeechActivity(source = 'unknown') {
     if (replyTimer) {
-      console.log('[Speech] detected activity, clearing timer');
+      console.log(`[Speech] detected activity from ${source}, clearing timer`);
       clearReplyTimer();
     }
   }
@@ -239,13 +239,24 @@ export function makeMediaSocket(ws) {
   dg.on(LiveTranscriptionEvents.Transcript, (msg) => {
     const alt = msg.channel?.alternatives?.[0];
     const text = alt?.transcript?.trim();
-    if (!text) return;
-
-    // Clear timer on ANY speech activity (interim or final)
-    handleSpeechActivity();
+    
+    // Clear timer on ANY transcript activity, even empty ones (user is trying to speak)
+    if (msg.channel?.alternatives?.[0]) {
+      const source = msg.speech_final ? 'final_transcript' : 'interim_transcript';
+      handleSpeechActivity(source);
+    }
+    
+    if (!text) {
+      // Even if text is empty, log that we received a transcript event
+      console.log('[Transcript] received empty', msg.speech_final ? 'final' : 'interim', 'transcript');
+      return;
+    }
 
     if (msg.speech_final) {
       console.log('[Transcript] final:', text);
+      
+      // Extra safety: clear timer again on final transcript
+      handleSpeechActivity('final_confirmed');
       
       // Handle confirmation debouncing
       if (confirm.active) {
@@ -274,6 +285,12 @@ export function makeMediaSocket(ws) {
     } else {
       console.log('[Transcript] interim:', text);
     }
+  });
+
+  // Handle speech started event to clear timer immediately when user begins speaking
+  dg.on(LiveTranscriptionEvents.SpeechStarted, () => {
+    console.log('[Deepgram] Speech started detected');
+    handleSpeechActivity('speech_started');
   });
 
   dg.on(LiveTranscriptionEvents.Error, (e) => console.error('Deepgram error', e));
