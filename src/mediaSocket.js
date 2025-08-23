@@ -33,6 +33,9 @@ const REPLY_IDLE_MS = Number(process.env.REPLY_IDLE_MS || 60000); // Increased f
 const REPLY_IDLE_EMAIL_MS = Number(process.env.REPLY_IDLE_EMAIL_MS || 90000); // Increased from 70s to 90s
 const REPLY_IDLE_QUESTION_MS = Number(process.env.REPLY_IDLE_QUESTION_MS || 75000); // Increased from 45s to 75s
 const CONFIRM_DEBOUNCE_MS = Number(process.env.CONFIRM_DEBOUNCE_MS || 3000);
+const SPEECH_END_DELAY_MS = Number(process.env.SPEECH_END_DELAY_MS || 500); // Reduced delay for faster response
+const MIN_UTTERANCE_LENGTH = Number(process.env.MIN_UTTERANCE_LENGTH || 3); // Minimum length for processing
+const PROCESS_PARTIAL_AFTER_MS = Number(process.env.PROCESS_PARTIAL_AFTER_MS || 1500); // Process long partials
 
 export function makeMediaSocket(ws) {
   let callId = null;
@@ -45,6 +48,13 @@ export function makeMediaSocket(ws) {
   const confirm = { active: false, since: 0, first: null };
   // De-dupe AI says to prevent repetition
   let lastAISay = { text: '', at: 0 };
+  // Track interim transcripts for end-of-speech detection
+  let interimBuffer = '';
+  let speechEndTimer = null;
+  let lastInterimProcessed = '';
+  let partialProcessTimer = null;
+  let lastPartialTimestamp = 0;
+  let consecutiveSilence = 0;
 
   function clearReplyTimer() {
     try { if (replyTimer) clearTimeout(replyTimer); } catch {}
@@ -52,11 +62,62 @@ export function makeMediaSocket(ws) {
     console.log('[Timer] cleared reply timer');
   }
 
+  function clearSpeechEndTimer() {
+    try { if (speechEndTimer) clearTimeout(speechEndTimer); } catch {}
+    speechEndTimer = null;
+  }
+
+  function clearPartialTimer() {
+    try { if (partialProcessTimer) clearTimeout(partialProcessTimer); } catch {}
+    partialProcessTimer = null;
+  }
+
+  // Helper to check if text looks like a complete thought
+  function looksComplete(text) {
+    if (!text || text.length < MIN_UTTERANCE_LENGTH) return false;
+    const trimmed = text.trim();
+    
+    // Quick responses and confirmations
+    if (/^(yes|no|yeah|yep|nope|okay|ok|sure|thanks|thank you|hello|hi|bye|goodbye|correct|right|wrong)$/i.test(trimmed)) {
+      return true;
+    }
+    
+    // Check for sentence-ending punctuation
+    if (/[.!?]$/.test(trimmed)) return true;
+    
+    // Common complete phrases without punctuation
+    if (/\b(yes|no|yeah|yep|nope|okay|ok|sure|thanks|thank you|that's? (right|correct|it|all)|I (see|understand|agree)|sounds good)$/i.test(trimmed)) {
+      return true;
+    }
+    
+    // Questions that might not have question marks
+    if (/^(what|which|when|how|who|where|why|can|could|would|should|may|is|are|do|does)\b/i.test(trimmed) && trimmed.split(' ').length >= 3) {
+      return true;
+    }
+    
+    return false;
+  }
+
+  // Helper to check if we should process partial transcript
+  function shouldProcessPartial(text, timestamp) {
+    if (!text || text.length < MIN_UTTERANCE_LENGTH) return false;
+    
+    // Process if it's been a while since we started receiving this partial
+    const timeSinceStart = timestamp - lastPartialTimestamp;
+    if (timeSinceStart > PROCESS_PARTIAL_AFTER_MS && text.split(' ').length >= 5) {
+      return true;
+    }
+    
+    return false;
+  }
+
   async function speakFinal(line) {
     if (isCallEnding) return;
     console.log('[Final] triggering final message:', line);
     isCallEnding = true;
     clearReplyTimer();
+    clearSpeechEndTimer();
+    clearPartialTimer();
     await speakText(line, { final: true });
   }
 
@@ -82,6 +143,9 @@ export function makeMediaSocket(ws) {
       console.log(`[Speech] detected activity from ${source}, clearing timer`);
       clearReplyTimer();
     }
+    // Also clear any pending speech processing timers
+    clearSpeechEndTimer();
+    clearPartialTimer();
   }
 
   async function speakText(text, opts = {}) {
@@ -125,11 +189,19 @@ export function makeMediaSocket(ws) {
       // Set new timer AFTER successful redirect (only if not final)
       if (!opts.final) {
         const askedForEmail = /email|e-mail|spell|@|gmail|yahoo|outlook|dot\s*com/i.test(text);
-        const askedAQuestion = /\?\s*$/.test(text) || /^(what|which|when|how|who|where|may i|can i|could you)/i.test(text.trim());
+        const askedAQuestion = /\?\s*$/.test(text) || /^(what|which|when|how|who|where|may i|can i|could you|would you|could i|is|are|do|does)/i.test(text.trim());
+        const expectingShortAnswer = /\b(yes or no|correct|right|spell|your (name|email|phone|company))\b/i.test(text);
         
-        const ms = askedForEmail ? REPLY_IDLE_EMAIL_MS : 
-                   askedAQuestion ? REPLY_IDLE_QUESTION_MS : REPLY_IDLE_MS;
-        console.log(`[Timer] Setting ${ms}ms timer for ${askedForEmail ? 'email' : askedAQuestion ? 'question' : 'statement'}`);
+        let ms = REPLY_IDLE_MS;
+        if (askedForEmail) {
+          ms = REPLY_IDLE_EMAIL_MS;
+        } else if (expectingShortAnswer) {
+          ms = REPLY_IDLE_QUESTION_MS / 2; // Shorter timeout for yes/no questions
+        } else if (askedAQuestion) {
+          ms = REPLY_IDLE_QUESTION_MS;
+        }
+        
+        console.log(`[Timer] Setting ${ms}ms timer for ${askedForEmail ? 'email' : expectingShortAnswer ? 'short answer' : askedAQuestion ? 'question' : 'statement'}`);
         resetReplyTimer(ms);
       }
       
@@ -143,13 +215,16 @@ export function makeMediaSocket(ws) {
     }
   }
 
-  // Open Deepgram live transcription
+  // Open Deepgram live transcription with VAD
   const dg = deepgram.listen.live({
     model: 'nova-3',
     punctuate: true,
     interim_results: true,
     encoding: 'mulaw',
-    sample_rate: 8000
+    sample_rate: 8000,
+    vad_events: true,  // Enable voice activity detection
+    endpointing: 300,  // Faster endpointing for quicker responses
+    utterance_end_ms: 1000  // Detect end of utterance after 1 second of silence
   });
 
   // LLM brain
@@ -255,6 +330,14 @@ export function makeMediaSocket(ws) {
     if (msg.speech_final) {
       console.log('[Transcript] final:', text);
       
+      // Clear interim buffer since we got the final version
+      interimBuffer = '';
+      lastInterimProcessed = '';
+      clearSpeechEndTimer();
+      clearPartialTimer();
+      consecutiveSilence = 0;
+      lastPartialTimestamp = 0;
+      
       // Extra safety: clear timer again on final transcript
       handleSpeechActivity('final_confirmed');
       
@@ -284,6 +367,59 @@ export function makeMediaSocket(ws) {
       llm.hear(text);
     } else {
       console.log('[Transcript] interim:', text);
+      
+      // Track when we first see a new partial
+      if (!interimBuffer || text.length > interimBuffer.length) {
+        if (!interimBuffer) lastPartialTimestamp = Date.now();
+        interimBuffer = text;
+        consecutiveSilence = 0;
+      } else if (text === interimBuffer) {
+        // Same partial, might indicate pause
+        consecutiveSilence++;
+      }
+      
+      const now = Date.now();
+      
+      // Process quickly for short complete thoughts
+      if (looksComplete(text) && text !== lastInterimProcessed) {
+        clearSpeechEndTimer();
+        clearPartialTimer();
+        
+        // Shorter delay for obvious complete thoughts
+        const delay = text.split(' ').length <= 3 ? 300 : SPEECH_END_DELAY_MS;
+        
+        speechEndTimer = setTimeout(() => {
+          if (interimBuffer && interimBuffer !== lastInterimProcessed) {
+            console.log('[Transcript] Processing complete thought:', interimBuffer);
+            lastInterimProcessed = interimBuffer;
+            
+            if (sTranscript) sTranscript.push({ from: 'caller', text: interimBuffer, final: true });
+            llm.hear(interimBuffer);
+            
+            interimBuffer = '';
+            lastPartialTimestamp = 0;
+            consecutiveSilence = 0;
+          }
+        }, delay);
+      }
+      // Process long partials that haven't completed
+      else if (shouldProcessPartial(text, now) && text !== lastInterimProcessed) {
+        clearPartialTimer();
+        
+        partialProcessTimer = setTimeout(() => {
+          if (interimBuffer && interimBuffer !== lastInterimProcessed && interimBuffer.split(' ').length >= 5) {
+            console.log('[Transcript] Processing long partial:', interimBuffer);
+            lastInterimProcessed = interimBuffer;
+            
+            if (sTranscript) sTranscript.push({ from: 'caller', text: interimBuffer, final: true });
+            llm.hear(interimBuffer);
+            
+            interimBuffer = '';
+            lastPartialTimestamp = 0;
+            consecutiveSilence = 0;
+          }
+        }, 800);
+      }
     }
   });
 
@@ -291,6 +427,29 @@ export function makeMediaSocket(ws) {
   dg.on(LiveTranscriptionEvents.SpeechStarted, () => {
     console.log('[Deepgram] Speech started detected');
     handleSpeechActivity('speech_started');
+    consecutiveSilence = 0;
+    // Reset interim processing state
+    interimBuffer = '';
+    lastPartialTimestamp = Date.now();
+  });
+
+  // Handle utterance end event for faster response
+  dg.on(LiveTranscriptionEvents.UtteranceEnd, () => {
+    console.log('[Deepgram] Utterance end detected');
+    
+    // Process any pending interim buffer immediately
+    if (interimBuffer && interimBuffer !== lastInterimProcessed) {
+      console.log('[Transcript] Processing on utterance end:', interimBuffer);
+      lastInterimProcessed = interimBuffer;
+      
+      if (sTranscript) sTranscript.push({ from: 'caller', text: interimBuffer, final: true });
+      llm.hear(interimBuffer);
+      
+      interimBuffer = '';
+      lastPartialTimestamp = 0;
+      clearSpeechEndTimer();
+      clearPartialTimer();
+    }
   });
 
   dg.on(LiveTranscriptionEvents.Error, (e) => console.error('Deepgram error', e));
@@ -374,6 +533,8 @@ export function makeMediaSocket(ws) {
     closed = true;
     console.log('[WS] closing, cleaning up timers');
     clearReplyTimer();
+    clearSpeechEndTimer();
+    clearPartialTimer();
     try { if (dg.getReadyState && dg.getReadyState() === 1) dg.requestClose(); } catch {}
     try { clearInterval(keepAlive); } catch {}
 
