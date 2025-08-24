@@ -339,7 +339,7 @@ export function makeLLM(handlers, options = {}) {
     }
     
     // Check if this is a goodbye message that needs hang_up
-    const isGoodbyeMessage = text && /\b(thanks for calling|we'?ll follow up shortly|goodbye|have a (great|good|nice) day)\b/i.test(text);
+    const isGoodbyeMessage = text && /\b(thanks for calling|we'?ll follow up shortly|goodbye|have a (great|good|nice) day|perfect.*bookkeeper.*follow up|one of our bookkeepers will follow up)\b/i.test(text);
     const callerSaidGoodbye = /\b(no( thanks)?|nothing else|that('s| is) all|we('re| are) good|all set|bye|goodbye|thanks,? (bye|goodbye)|thank you|end (call|the call)|hang up)\b/i.test(lastUserText || '');
     const currentLeadState = getLeadState();
     const hasBasicInfo = !!(currentLeadState.name && currentLeadState.email);
@@ -349,11 +349,14 @@ export function makeLLM(handlers, options = {}) {
       
       // If this is a goodbye message (either from hang_up function or natural conversation flow), end the call
       // End if: AI says goodbye AND (we have basic info OR caller said goodbye OR it's from hang_up)
+      // Also end if caller said "no thank you" or similar and we're wrapping up
       const shouldEndCall = isGoodbyeMessage && !endedOnce && 
-                           (hasBasicInfo || callerSaidGoodbye || text.includes('Please remove us from your list'));
+                           (hasBasicInfo || callerSaidGoodbye || text.includes('Please remove us from your list') ||
+                            (callerSaidGoodbye && text.includes('bookkeeper')));
       
       if (shouldEndCall) {
         endedOnce = true;
+        console.log('[Auto-termination] Triggering call end after goodbye message');
         await say(text, { final: true });
         // Add a brief delay before hanging up to ensure speech completes
         await new Promise(resolve => setTimeout(resolve, 500));
