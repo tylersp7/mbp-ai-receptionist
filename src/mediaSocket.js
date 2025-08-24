@@ -175,7 +175,8 @@ export function makeMediaSocket(ws) {
     const trimmed = text.trim();
     
     // Quick responses and confirmations - these are almost always complete
-    if (/^(yes|no|yeah|yep|nope|okay|ok|sure|thanks|thank you|hello|hi|bye|goodbye|correct|right|wrong)$/i.test(trimmed)) {
+    // Added "hello?" as a complete thought to trigger faster responses
+    if (/^(yes|no|yeah|yep|nope|okay|ok|sure|thanks|thank you|hello\??|hi|bye|goodbye|correct|right|wrong)$/i.test(trimmed)) {
       return true;
     }
     
@@ -634,7 +635,9 @@ export function makeMediaSocket(ws) {
         clearPartialTimer();
         
         // Shorter delay for obvious complete thoughts
-        const delay = text.split(' ').length <= 3 ? 150 : SPEECH_END_DELAY_MS;
+        // Even shorter for "Hello?" to eliminate pauses
+        const delay = /^hello\??$/i.test(text.trim()) ? 50 : 
+                     text.split(' ').length <= 3 ? 150 : SPEECH_END_DELAY_MS;
         
         speechEndTimer = setTimeout(() => {
           if (interimBuffer && interimBuffer !== lastInterimProcessed) {
