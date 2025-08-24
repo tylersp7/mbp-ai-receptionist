@@ -152,7 +152,16 @@ export function makeLLM(handlers, options = {}) {
    * - Tool specifications cached for efficiency
    * - Response streaming not used due to TTS integration requirements
    */
+  let lastRunTime = 0;
   const run = async (userText) => {
+    // Prevent running too frequently (within 1 second)
+    const now = Date.now();
+    if (now - lastRunTime < 1000) {
+      console.log('[LLM] Skipping - called too recently');
+      return;
+    }
+    lastRunTime = now;
+    
     // Handle silence detection - continue conversation flow
     if (userText === '[silence]') {
       console.log('[LLM] Handling silence - continuing conversation');
@@ -252,6 +261,12 @@ export function makeLLM(handlers, options = {}) {
                 // Additional validation for specific fields
                 if (k === 'email' && !v.includes('@')) continue;
                 if (k === 'phone' && v.length < 10) continue;
+                // Filter out obvious mis-transcriptions for names
+                if (k === 'name') {
+                  const nameStr = String(v).trim();
+                  // Skip technical/nonsense words that are clearly not names
+                  if (/^(transmit|submit|commit|permit|admit|omit|emit)$/i.test(nameStr)) continue;
+                }
                 patch[k] = String(v).trim();
               }
             }

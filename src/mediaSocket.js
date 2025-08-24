@@ -597,7 +597,7 @@ export function makeMediaSocket(ws) {
         
         // If 10+ empty transcripts and haven't called LLM recently, user might be stuck
         const timeSinceLastLLM = Date.now() - lastLLMCallTime;
-        if (emptyTranscriptCount >= 10 && timeSinceLastLLM > 3000) {
+        if (emptyTranscriptCount >= 10 && timeSinceLastLLM > 5000) { // Increased to 5s to prevent duplicates
           console.log('[Auto-continue] Detected silence, prompting continuation');
           emptyTranscriptCount = 0;
           lastLLMCallTime = Date.now();
