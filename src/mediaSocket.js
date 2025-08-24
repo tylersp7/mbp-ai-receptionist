@@ -183,6 +183,11 @@ export function makeMediaSocket(ws) {
     // Check for sentence-ending punctuation (reliable completion indicator)
     if (/[.!?]$/.test(trimmed)) return true;
     
+    // Common name patterns (first last, single name)
+    if (/^[A-Z][a-z]+(\s+[A-Z][a-z]+)?$/i.test(trimmed) && trimmed.split(' ').length <= 3) {
+      return true;
+    }
+    
     // Common complete phrases without punctuation (phone conversation patterns)
     if (/\b(yes|no|yeah|yep|nope|okay|ok|sure|thanks|thank you|that's? (right|correct|it|all)|I (see|understand|agree)|sounds good)$/i.test(trimmed)) {
       return true;
@@ -635,8 +640,10 @@ export function makeMediaSocket(ws) {
         clearPartialTimer();
         
         // Shorter delay for obvious complete thoughts
-        // Even shorter for "Hello?" to eliminate pauses
+        // Even shorter for "Hello?" and names to eliminate pauses
+        const isName = /^[A-Z][a-z]+(\s+[A-Z][a-z]+)?$/i.test(text.trim());
         const delay = /^hello\??$/i.test(text.trim()) ? 50 : 
+                     isName ? 100 :
                      text.split(' ').length <= 3 ? 150 : SPEECH_END_DELAY_MS;
         
         speechEndTimer = setTimeout(() => {

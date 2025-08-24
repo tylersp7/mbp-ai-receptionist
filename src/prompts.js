@@ -106,8 +106,9 @@ CALL FLOW (follow this order strictly; skip items you already have)
    “What’s the best email to reach you?” (spell-back once to confirm)
    → lead_capture { email }.
 4) Company (optional but helpful):
-   “What’s your business name?”
+   "What's your business name?"
    → lead_capture { company }.
+   → After capturing company, move directly to phone confirmation without waiting for additional prompts.
 5) Phone confirmation (only if missing):
    If you don't have their phone number: "What's the best phone number to reach you?"
    If you have the caller ID: "Is the number you're calling from the best one to reach you?"
