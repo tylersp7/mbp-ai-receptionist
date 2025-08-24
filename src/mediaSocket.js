@@ -185,9 +185,17 @@ export function makeMediaSocket(ws) {
     // Check for sentence-ending punctuation (reliable completion indicator)
     if (/[.!?]$/.test(trimmed)) return true;
     
-    // Common name patterns (first last, single name)
-    if (/^[A-Z][a-z]+(\s+[A-Z][a-z]+)?$/i.test(trimmed) && trimmed.split(' ').length <= 3) {
-      return true;
+    // Common name patterns - be more inclusive
+    // Allow various capitalizations and common name structures
+    const words = trimmed.split(' ');
+    if (words.length >= 1 && words.length <= 4) {
+      // Check if it looks like a name (all words start with letters, no numbers)
+      const looksLikeName = words.every(word => /^[a-z]+$/i.test(word));
+      // Exclude common non-name responses
+      const notName = /^(yes|no|yeah|nope|okay|ok|sure|thanks|hello|hi|hey|goodbye|bye|please|sorry|excuse|what|who|where|when|why|how)$/i.test(trimmed);
+      if (looksLikeName && !notName) {
+        return true;
+      }
     }
     
     // Common complete phrases without punctuation (phone conversation patterns)
@@ -595,9 +603,10 @@ export function makeMediaSocket(ws) {
       if (!msg.speech_final) {
         emptyTranscriptCount++;
         
-        // If 10+ empty transcripts and haven't called LLM recently, user might be stuck
+        // If 6+ empty transcripts and haven't called LLM recently, user might be stuck
+        // Reduced threshold for faster response to silence
         const timeSinceLastLLM = Date.now() - lastLLMCallTime;
-        if (emptyTranscriptCount >= 10 && timeSinceLastLLM > 5000) { // Increased to 5s to prevent duplicates
+        if (emptyTranscriptCount >= 6 && timeSinceLastLLM > 3000) { // 3s to prevent duplicates
           console.log('[Auto-continue] Detected silence, prompting continuation');
           emptyTranscriptCount = 0;
           lastLLMCallTime = Date.now();
@@ -680,7 +689,11 @@ export function makeMediaSocket(ws) {
         
         // Shorter delay for obvious complete thoughts
         // Even shorter for "Hello?" and names to eliminate pauses
-        const isName = /^[A-Z][a-z]+(\s+[A-Z][a-z]+)?$/i.test(text.trim());
+        // More inclusive name detection
+        const words = text.trim().split(' ');
+        const isName = words.length >= 1 && words.length <= 4 && 
+                      words.every(w => /^[a-z]+$/i.test(w)) &&
+                      !/^(yes|no|yeah|nope|okay|ok|sure|thanks|hello|hi|hey|goodbye|bye|please|sorry|excuse|what|who|where|when|why|how)$/i.test(text.trim());
         const isEmail = /@/.test(text); // Email addresses are complete when @ appears
         const isService = /\b(bookkeeping|accounting|taxes|payroll|catch[- ]?up|clean[- ]?up)\b/i.test(text);
         const delay = /^hello\??$/i.test(text.trim()) ? 50 : 

@@ -342,7 +342,37 @@ The documentation strategy implemented today transforms this from a functional c
 3. **Timer errors reveal race conditions** - Add state checks
 
 **Session Updated**: 2025-08-24  
-**Total Commits Today**: 5 performance optimization commits  
+**Total Commits Today**: 6 performance optimization commits  
 **Response Time Improvement**: 750ms → 50-350ms (up to 93% faster)  
 **Stability**: All duplicate issues and timer errors resolved  
 **Next Focus**: Monitor production performance and user feedback
+
+## Latest Optimization (Commit pending)
+
+### Improved Name Detection Pattern
+**Problem**: Names like "John Smith" still caused pauses despite pattern detection
+**Root Cause**: Overly strict regex `/^[A-Z][a-z]+(\s+[A-Z][a-z]+)?$/i` required exact capitalization
+**Solution**: More inclusive name detection:
+- Accepts 1-4 word responses that look like names
+- Works with any capitalization pattern
+- Excludes common non-name words (yes, no, hello, etc.)
+- Validates all words are alphabetic (no numbers)
+
+### Faster Auto-Continue Response
+**Problem**: 10 empty transcripts (5 seconds) too slow for natural conversation
+**Solution**: Reduced to 6 empty transcripts (3 seconds):
+- Faster response when user stops speaking
+- Still prevents interrupting active speech
+- Maintains 3-second cooldown to prevent duplicates
+
+### Technical Implementation
+```javascript
+// Old strict pattern
+const isName = /^[A-Z][a-z]+(\s+[A-Z][a-z]+)?$/i.test(text.trim());
+
+// New inclusive pattern
+const words = text.trim().split(' ');
+const isName = words.length >= 1 && words.length <= 4 && 
+              words.every(w => /^[a-z]+$/i.test(w)) &&
+              !/(yes|no|hello|hi|...)/.test(text.trim());
+```
