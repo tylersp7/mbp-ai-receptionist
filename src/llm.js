@@ -286,7 +286,7 @@ export function makeLLM(handlers, options = {}) {
         if (call.function.name === 'hang_up') {
           // Only end if clearly spam OR caller says they're done OR we've delivered the booking link.
           const looksLikeOwnerOrSales = /\b(sales|marketing|robocall|auto(?:mated)?|press\s*1|transfer)\b/i.test(lastUserText || '');
-          const callerSaysDone = /\b(no( thanks)?|nothing else|that('s| is) all|we('re| are) good|all set|bye|goodbye|thanks,? (bye|goodbye)|thank you)\b/i.test(lastUserText || '');
+          const callerSaysDone = /\b(no( thanks)?|nothing else|that('s| is) all|we('re| are) good|all set|bye|goodbye|thanks,? (bye|goodbye)|thank you|end (call|the call)|hang up)\b/i.test(lastUserText || '');
           // Get current lead state from session for accurate hang_up logic
           const currentLeadState = getLeadState();
           const bookingDelivered = isBookingDelivered();
@@ -340,19 +340,23 @@ export function makeLLM(handlers, options = {}) {
     
     // Check if this is a goodbye message that needs hang_up
     const isGoodbyeMessage = text && /\b(thanks for calling|we'?ll follow up shortly|goodbye|have a (great|good|nice) day)\b/i.test(text);
-    const callerSaidGoodbye = /\b(no( thanks)?|nothing else|that('s| is) all|we('re| are) good|all set|bye|goodbye|thanks,? (bye|goodbye)|thank you)\b/i.test(lastUserText || '');
+    const callerSaidGoodbye = /\b(no( thanks)?|nothing else|that('s| is) all|we('re| are) good|all set|bye|goodbye|thanks,? (bye|goodbye)|thank you|end (call|the call)|hang up)\b/i.test(lastUserText || '');
     const currentLeadState = getLeadState();
     const hasBasicInfo = !!(currentLeadState.name && currentLeadState.email);
     
     if (text) {
       convo.push({ role: 'assistant', content: text });
       
-      // If this is a goodbye message and we have basic info, say it as final and hang up
-      if (isGoodbyeMessage && hasBasicInfo && callerSaidGoodbye && !endedOnce) {
+      // If this is a goodbye message (either from hang_up function or natural conversation flow), end the call
+      // End if: AI says goodbye AND (we have basic info OR caller said goodbye OR it's from hang_up)
+      const shouldEndCall = isGoodbyeMessage && !endedOnce && 
+                           (hasBasicInfo || callerSaidGoodbye || text.includes('Please remove us from your list'));
+      
+      if (shouldEndCall) {
         endedOnce = true;
         await say(text, { final: true });
-        // Add a 1-second delay before hanging up
-        await new Promise(resolve => setTimeout(resolve, 1000));
+        // Add a brief delay before hanging up to ensure speech completes
+        await new Promise(resolve => setTimeout(resolve, 500));
         return hang();
       } else {
         await say(text);

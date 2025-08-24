@@ -73,7 +73,7 @@ const REPLY_IDLE_MS = Number(process.env.REPLY_IDLE_MS || 40000);               
 const REPLY_IDLE_EMAIL_MS = Number(process.env.REPLY_IDLE_EMAIL_MS || 80000);   // Email/name questions (balanced: was 90s, now 80s)
 const REPLY_IDLE_QUESTION_MS = Number(process.env.REPLY_IDLE_QUESTION_MS || 55000); // General questions (balanced: was 75s, now 55s)
 const CONFIRM_DEBOUNCE_MS = Number(process.env.CONFIRM_DEBOUNCE_MS || 3000);     // Email confirmation debounce window
-const SPEECH_END_DELAY_MS = Number(process.env.SPEECH_END_DELAY_MS || 750);     // Speech end detection (increased to 750ms for stability)
+const SPEECH_END_DELAY_MS = Number(process.env.SPEECH_END_DELAY_MS || 500);     // Speech end detection (balanced: 500ms to reduce delays)
 const MIN_UTTERANCE_LENGTH = Number(process.env.MIN_UTTERANCE_LENGTH || 3);     // Minimum chars to process
 const PROCESS_PARTIAL_AFTER_MS = Number(process.env.PROCESS_PARTIAL_AFTER_MS || 1500); // Long partial processing threshold
 
@@ -634,7 +634,7 @@ export function makeMediaSocket(ws) {
         clearPartialTimer();
         
         // Shorter delay for obvious complete thoughts
-        const delay = text.split(' ').length <= 3 ? 300 : SPEECH_END_DELAY_MS;
+        const delay = text.split(' ').length <= 3 ? 200 : SPEECH_END_DELAY_MS;
         
         speechEndTimer = setTimeout(() => {
           if (interimBuffer && interimBuffer !== lastInterimProcessed) {
