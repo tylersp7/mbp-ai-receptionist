@@ -294,6 +294,11 @@ export function makeMediaSocket(ws) {
     console.log(`[Timer] setting reply timer for ${ms}ms`);
     
     replyTimer = setTimeout(() => {
+      // Check if call is still active before attempting to speak
+      if (isCallEnding || closed) {
+        console.log('[Timer] timeout skipped - call already ending');
+        return;
+      }
       console.log('[Timer] timeout triggered - no response received');
       // Use graceful goodbye message and handle errors gracefully
       speakFinal('Thanks for calling. We\'ll follow up shortly. Goodbye.')
@@ -584,6 +589,13 @@ export function makeMediaSocket(ws) {
     if (msg.speech_final) {
       console.log('[Transcript] final:', text);
       
+      // If we already processed this as an interim, skip to avoid duplicates
+      if (lastInterimProcessed === text) {
+        console.log('[Transcript] Skipping final - already processed as interim');
+        lastInterimProcessed = '';
+        return;
+      }
+      
       // Clear interim buffer since we got the final version
       interimBuffer = '';
       lastInterimProcessed = '';
@@ -642,8 +654,10 @@ export function makeMediaSocket(ws) {
         // Shorter delay for obvious complete thoughts
         // Even shorter for "Hello?" and names to eliminate pauses
         const isName = /^[A-Z][a-z]+(\s+[A-Z][a-z]+)?$/i.test(text.trim());
+        const isEmail = /@/.test(text); // Email addresses are complete when @ appears
         const delay = /^hello\??$/i.test(text.trim()) ? 50 : 
                      isName ? 100 :
+                     isEmail ? 100 : // Process emails quickly
                      text.split(' ').length <= 3 ? 150 : SPEECH_END_DELAY_MS;
         
         speechEndTimer = setTimeout(() => {

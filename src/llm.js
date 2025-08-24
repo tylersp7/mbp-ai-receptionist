@@ -351,8 +351,8 @@ export function makeLLM(handlers, options = {}) {
       convo.push({ role: 'assistant', content: text });
       console.log('[Auto-termination] Delivering goodbye message');
       await say(text, { final: true });
-      // Wait 2.5 seconds for message to complete before hanging up
-      await new Promise(resolve => setTimeout(resolve, 2500));
+      // Wait 3.5 seconds for message to complete before hanging up
+      await new Promise(resolve => setTimeout(resolve, 3500));
       return hang();
     }
     
@@ -367,8 +367,8 @@ export function makeLLM(handlers, options = {}) {
         endedOnce = true;
         console.log('[Auto-termination] Delivering final goodbye message');
         await say(text, { final: true });
-        // Wait 2.5 seconds for message to complete before hanging up
-        await new Promise(resolve => setTimeout(resolve, 2500));
+        // Wait 3.5 seconds for message to complete before hanging up
+        await new Promise(resolve => setTimeout(resolve, 3500));
         return hang();
       } else {
         await say(text);
