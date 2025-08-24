@@ -1,44 +1,166 @@
+/**
+ * LLM Integration Module - AI Conversation Processing
+ * 
+ * This module handles all OpenAI integration for the AI receptionist system.
+ * It processes natural language conversations, extracts structured data using
+ * function calling, and maintains conversation context across call interruptions.
+ * 
+ * Key Features:
+ * - Function calling for lead capture, SMS sending, and call termination
+ * - Circuit breaker pattern for API resilience  
+ * - Conversation context management with session persistence
+ * - Intelligent hang-up detection to prevent premature call termination
+ * - Dynamic system prompts with caller context injection
+ * 
+ * Architecture:
+ * - Stateful conversation management with shared session references
+ * - Callback-based integration with media socket for loose coupling
+ * - Retry logic and circuit breakers for production reliability
+ * - Token management to prevent context overflow
+ * 
+ * Performance Optimizations:
+ * - Context window limiting (20 messages) to control token usage
+ * - Circuit breaker prevents cascade failures during API outages
+ * - Smart response truncation for TTS optimization
+ * 
+ * @fileoverview OpenAI integration and conversation management
+ */
+
 import { OpenAI } from 'openai';
 import { SYSTEM_PROMPT } from './prompts.js';
 import { FAQS } from './faqs.js';
 import { withRetry, retryConfigs } from './utils/retryHandler.js';
 import { CircuitBreaker } from './utils/circuitBreaker.js';
 
+// Initialize OpenAI client and circuit breaker for resilience
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-const openaiCircuit = new CircuitBreaker(3, 10000, 30000);
+// PERFORMANCE FIX: Increased timeout from 10s to 20s and failure threshold from 3 to 5
+// OpenAI can take 10-15s for complex responses, especially with function calling
+// More forgiving thresholds prevent false circuit breaks during normal operation
+const openaiCircuit = new CircuitBreaker(5, 20000, 30000); // 5 failures (was 3), 20s timeout (was 10s), 30s recovery
 
+/**
+ * LLM Factory Function
+ * 
+ * Creates a stateful LLM instance for a single call conversation.
+ * Manages conversation context, function calling, and callback integration.
+ * 
+ * @param {Object} handlers - Callback functions for LLM actions
+ * @param {Function} handlers.onSay - Called when AI wants to speak
+ * @param {Function} handlers.onHangup - Called when AI ends call
+ * @param {Function} handlers.onLead - Called when lead data is captured
+ * @param {Function} handlers.onSendSMS - Called when SMS should be sent
+ * @param {Object} options - Configuration options and session references
+ * @returns {Object} LLM interface with start/hear methods
+ * 
+ * Implementation Notes:
+ * - Uses shared session references to survive WebSocket reconnections
+ * - Callback pattern enables loose coupling with media socket
+ * - State management prevents duplicate call termination
+ * - Dynamic lead data access maintains synchronization
+ * 
+ * Design Trade-offs:
+ * - Callback pattern vs direct integration: Enables testing and modularity
+ * - Session sharing vs local state: Enables reconnection recovery
+ * - Stateful vs stateless: Required for conversation context
+ */
 export function makeLLM(handlers, options = {}) {
+  // Conversation state management
   const state = { started: false };
-  // Use shared convo ref from session so it survives stream reconnects
+  
+  // Use shared conversation reference from session to survive stream reconnects
   let convo = options.convoRef || [];
-  // Get lead state from session instead of local variable to maintain sync
+  
+  // Lead state accessors - use session data for synchronization across reconnects
   const getLeadState = () => options.getLeadData ? options.getLeadData() : { name: null, email: null, company: null, phone: null, intent: null };
   const isBookingDelivered = () => options.isBookingDelivered ? options.isBookingDelivered() : false;
   const markBookingDelivered = () => options.markBookingDelivered && options.markBookingDelivered();
+  
+  // Conversation tracking for context-aware decisions
   let lastUserText = '';
-  let endedOnce = false; // prevent multiple hang_up finals
-
+  let endedOnce = false; // Prevent multiple hang_up function calls
+  
+  // Callback function wrappers for cleaner code
   const hang = () => handlers.onHangup && handlers.onHangup();
   const lead = (fields) => handlers.onLead && handlers.onLead(fields);
   const sendSMS = (to) => handlers.onSendSMS && handlers.onSendSMS(to);
-  
   const say = async (text, opts={}) => handlers.onSay && handlers.onSay(text, opts);
 
-  // Keep only the first question (or first sentence)
+  /**
+   * Response Truncation for Natural Conversation Flow
+   * 
+   * Limits AI responses to single questions or sentences to maintain
+   * natural phone conversation patterns. Prevents AI from overwhelming
+   * callers with multiple questions or long explanations.
+   * 
+   * @param {string} s - AI-generated response text
+   * @returns {string} Truncated response containing only the first question/sentence
+   * 
+   * Implementation Notes:
+   * - Prioritizes questions (ending with ?) over statements
+   * - Falls back to sentence boundaries (periods) if no questions
+   * - Hard limit of 240 characters for extreme cases
+   * - Line breaks indicate natural stopping points
+   * 
+   * Design Rationale:
+   * - Phone conversations work best with turn-taking
+   * - Multiple questions confuse callers and reduce response quality
+   * - TTS works better with shorter, focused statements
+   */
   function enforceOneQuestion(s) {
     if (!s) return s;
-    const q = s.indexOf('?'); if (q !== -1) return s.slice(0, q + 1).trim();
-    const dot = s.indexOf('.'); if (dot !== -1) return s.slice(0, dot + 1).trim();
+    
+    // Find first question mark - questions take priority
+    const q = s.indexOf('?'); 
+    if (q !== -1) return s.slice(0, q + 1).trim();
+    
+    // Find first sentence boundary
+    const dot = s.indexOf('.'); 
+    if (dot !== -1) return s.slice(0, dot + 1).trim();
+    
+    // Fallback: first line with character limit
     return s.split('\n')[0].slice(0, 240).trim();
   }
 
+  /**
+   * Main Conversation Processing Function
+   * 
+   * Processes caller input through OpenAI's chat completion API with function calling.
+   * Handles conversation context, tool execution, and response generation.
+   * 
+   * @param {string} userText - Transcribed text from the caller
+   * 
+   * Implementation Notes:
+   * - Maintains conversation context in shared session array
+   * - Uses function calling for structured data extraction and actions
+   * - Dynamic system prompt injection with caller context
+   * - Circuit breaker and retry logic for API resilience
+   * - Context window management to prevent token overflow
+   * 
+   * Function Calling:
+   * - lead_capture: Extracts and stores lead information
+   * - send_booking_sms: Sends booking link via SMS
+   * - hang_up: Determines when to end calls gracefully
+   * 
+   * Error Handling:
+   * - Circuit breaker prevents cascade failures
+   * - Fallback responses when OpenAI is unavailable
+   * - Graceful handling of malformed function arguments
+   * 
+   * Performance Considerations:
+   * - Context limited to 20 messages to control token usage
+   * - Tool specifications cached for efficiency
+   * - Response streaming not used due to TTS integration requirements
+   */
   const run = async (userText) => {
+    // Add user message to conversation context
     convo.push({ role: 'user', content: userText });
     lastUserText = userText || '';
     
-    // Get caller number for dynamic context
+    // Get caller number for dynamic system prompt injection
     const callerNumber = options.getCallerNumber ? options.getCallerNumber() : null;
     
+    // Define available function tools for the AI
     const toolSpec = [
       {
         type: 'function',

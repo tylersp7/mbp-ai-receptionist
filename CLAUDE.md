@@ -2,6 +2,68 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Documentation Guidelines
+
+### Always Apply Comprehensive Documentation
+Claude Code should ALWAYS follow these documentation practices:
+
+#### Code Documentation
+- **Generate detailed comments** as you work on any code
+- **Document reasoning and approach** for each task or change
+- **Include comprehensive comments** explaining complex logic
+- **Add architectural comments** to clarify design decisions
+- **Explain function purpose, parameters, and return values**
+
+#### Session and Progress Documentation
+- **Create summaries** of changes made and next steps after each task
+- **Generate progress reports** that can be saved and referenced later
+- **Document decision-making process** and alternatives considered
+- **Provide context** for why specific approaches were chosen
+
+#### File-Based Continuity
+- **Create README files** and project summaries to capture current state
+- **Generate architecture documents** and design decision files
+- **Maintain project overviews** that can be referenced in future sessions
+- **Use code comments as persistent memory** for complex systems
+
+#### Documentation Prompts to Follow
+- Always document your reasoning and approach as you work
+- Create summaries of changes made and next steps
+- Generate project overviews for future reference
+- Explain the "why" behind code changes, not just the "what"
+
+### Implementation Standards
+
+#### Comment Structure for JavaScript Files
+```javascript
+/**
+ * Function/Class Purpose: Clear description of what it does
+ * @param {Type} paramName - Description of parameter purpose
+ * @returns {Type} Description of return value
+ * 
+ * Implementation Notes:
+ * - Key design decisions and trade-offs
+ * - Complex logic explanations
+ * - Performance considerations
+ * - Error handling approach
+ */
+```
+
+#### Session Documentation Format
+At the end of each work session, generate:
+1. **Changes Made**: Bullet list of all modifications
+2. **Reasoning**: Why each change was necessary
+3. **Testing Status**: What was tested and results
+4. **Next Steps**: Priority tasks for next session
+5. **Known Issues**: Any unresolved problems or considerations
+
+#### File Creation Standards
+- **README.md**: Project setup, usage, and deployment instructions
+- **ARCHITECTURE_DECISIONS.md**: Document major technical choices
+- **SESSION_NOTES.md**: Rolling log of development sessions
+- **API_DOCUMENTATION.md**: Endpoint specifications and examples
+- **TROUBLESHOOTING.md**: Common issues and solutions
+
 ## Development Commands
 
 - `npm run dev` - Start development server with file watching on port 8080

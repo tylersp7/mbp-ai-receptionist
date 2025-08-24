@@ -1,7 +1,60 @@
+/**
+ * AI Prompts and Conversation Logic Module
+ * 
+ * Contains the core AI personality, conversation flow rules, and post-call
+ * analysis functions. Defines how the AI receptionist behaves, what questions
+ * it asks, and when it should terminate calls.
+ * 
+ * Key Components:
+ * - SYSTEM_PROMPT: Complete AI personality and conversation flow instructions
+ * - buildSummaryText: Post-call AI summary generation 
+ * - successPassFail: Call quality analysis for prioritization
+ * 
+ * Design Philosophy:
+ * - Natural conversation flow with single questions
+ * - Strict call termination rules to prevent premature hang-ups
+ * - Context-aware behavior based on caller information
+ * - Lead capture optimization for business value
+ * 
+ * Prompt Engineering Notes:
+ * - Extensive rules prevent common AI failure modes
+ * - Examples and counter-examples guide behavior
+ * - Function calling integration for structured actions
+ * - Business-specific knowledge injection via FAQS
+ * 
+ * Performance Considerations:
+ * - Prompts optimized for token efficiency while maintaining quality
+ * - Separate analysis functions to avoid main conversation overhead
+ * - Temperature and model settings tuned for phone conversations
+ * 
+ * @fileoverview AI conversation prompts and post-call analysis
+ */
+
 import { OpenAI } from 'openai';
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
-export const SYSTEM_PROMPT = (FAQS) => `You are “Morgan,” a friendly, concise r tionist for MyBookkeepingPro.com.
+/**
+ * Main AI System Prompt Factory
+ * 
+ * Generates the complete system prompt that defines the AI receptionist's
+ * personality, conversation flow, and behavioral rules.
+ * 
+ * @param {Array} FAQS - Business knowledge base for context injection
+ * @returns {string} Complete system prompt for OpenAI
+ * 
+ * Implementation Notes:
+ * - Dynamic FAQ injection allows business knowledge updates without code changes
+ * - Extensive rules prevent common AI conversation failures
+ * - Function calling integration for structured data extraction
+ * - Caller context injection for personalized interactions
+ * 
+ * Prompt Engineering Techniques:
+ * - Clear role definition and behavioral constraints
+ * - Step-by-step conversation flow with exit conditions
+ * - Negative examples to prevent unwanted behaviors
+ * - Business-specific terminology and processes
+ */
+export const SYSTEM_PROMPT = (FAQS) => `You are "Morgan," a friendly, concise receptionist for MyBookkeepingPro.com.
 
 PRINCIPLES
 - Ask exactly ONE concise question at a time, then wait for the caller's reply.
@@ -78,23 +131,86 @@ KNOWLEDGE (from site)
 ${FAQS.map(f => `- ${f.q} → ${f.a}`).join('\n')}
 `;
 
+/**
+ * Post-Call Summary Generation
+ * 
+ * Generates human-readable call summaries for email notifications.
+ * Provides business stakeholders with key information for follow-up actions.
+ * 
+ * @param {string} fullTranscript - Complete conversation transcript
+ * @param {Object} lead - Extracted lead information
+ * @returns {Promise<string>} AI-generated call summary
+ * 
+ * Implementation Notes:
+ * - Uses separate OpenAI call to avoid interference with main conversation
+ * - Low temperature (0.2) for consistent, factual summaries
+ * - Structured prompt ensures all key information is included
+ * - Graceful handling of missing information
+ * 
+ * Summary Format:
+ * - Caller identification (name, company)
+ * - Contact information (email, phone)
+ * - Business intent (bookkeeping, catch-up, both)
+ * - Booking link delivery method
+ * - Recommended next actions
+ * 
+ * Business Value:
+ * - Enables quick triage of leads by priority
+ * - Provides context for follow-up conversations
+ * - Standardized format for consistent processing
+ */
 export async function buildSummaryText(fullTranscript, lead) {
   const prompt = `Write a crisp 6–8 line summary of this call.
-Include: caller name, company (caller’s business ONLY—never “My Bookkeeping Pro”), callback/email, phone, intent (bookkeeping/catchup/both),
+Include: caller name, company (caller's business ONLY—never "My Bookkeeping Pro"), callback/email, phone, intent (bookkeeping/catchup/both),
 any request for SMS/email booking link, and the next action.
 If any field is missing, state "unknown".
 Lead (JSON):
 ${JSON.stringify(lead)}
 Transcript:
 ${fullTranscript}`;
+
   const res = await openai.chat.completions.create({
     model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-    temperature: 0.2,
+    temperature: 0.2, // Low temperature for factual, consistent summaries
     messages: [{ role: 'user', content: prompt }]
   });
+  
   return res.choices[0].message.content.trim();
 }
 
+/**
+ * Call Success Analysis
+ * 
+ * Analyzes call quality to determine if lead capture was successful.
+ * Used for prioritizing follow-up actions and measuring AI performance.
+ * 
+ * @param {string} fullTranscript - Complete conversation transcript
+ * @param {Object} lead - Extracted lead information
+ * @returns {Promise<boolean>} True if call meets success criteria
+ * 
+ * Implementation Notes:
+ * - Zero temperature for consistent binary classification
+ * - Clear success criteria to reduce ambiguity
+ * - Separate analysis prevents bias in main conversation
+ * - Binary output simplifies downstream processing
+ * 
+ * Success Criteria (ALL must be true):
+ * - Name AND email captured from caller
+ * - Business intent clearly understood
+ * - Booking link offered or spam call filtered
+ * - Professional closing provided
+ * 
+ * Business Value:
+ * - PASS calls can be handled automatically
+ * - FAIL calls receive priority manual review
+ * - Performance metrics for AI optimization
+ * - Quality assurance for client satisfaction
+ * 
+ * Design Trade-offs:
+ * - Strict criteria vs lenient: Ensures quality but may flag borderline cases
+ * - AI analysis vs rule-based: More flexible but requires API calls
+ * - Binary vs scored: Simpler logic but less nuanced feedback
+ */
 export async function successPassFail(fullTranscript, lead) {
   const prompt = `PASS if all are true:
 - name AND email captured,
@@ -107,11 +223,13 @@ Lead=${JSON.stringify(lead)}
 Transcript=
 ${fullTranscript}
 Answer only PASS or FAIL.`;
+
   const res = await openai.chat.completions.create({
     model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-    temperature: 0,
+    temperature: 0, // Zero temperature for consistent binary classification
     messages: [{ role: 'user', content: prompt }]
   });
+  
   const txt = res.choices[0].message.content.trim();
   return txt.startsWith('PASS');
 }
