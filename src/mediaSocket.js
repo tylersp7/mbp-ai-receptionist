@@ -123,6 +123,8 @@ export function makeMediaSocket(ws) {
   let partialProcessTimer = null; // Timer for processing long partial transcripts
   let lastPartialTimestamp = 0;   // When current partial started (for timeout logic)
   let consecutiveSilence = 0;     // Counter for detecting speech pauses
+  let emptyTranscriptCount = 0;   // Track consecutive empty transcripts
+  let lastLLMCallTime = 0;        // Track when we last called the LLM
 
   /**
    * Timer Management Functions
@@ -583,8 +585,27 @@ export function makeMediaSocket(ws) {
     if (!text) {
       // Even if text is empty, log that we received a transcript event
       console.log('[Transcript] received empty', msg.speech_final ? 'final' : 'interim', 'transcript');
+      
+      // Track empty transcripts - if we get too many, user might be waiting
+      if (!msg.speech_final) {
+        emptyTranscriptCount++;
+        
+        // If 10+ empty transcripts and haven't called LLM recently, user might be stuck
+        const timeSinceLastLLM = Date.now() - lastLLMCallTime;
+        if (emptyTranscriptCount >= 10 && timeSinceLastLLM > 3000) {
+          console.log('[Auto-continue] Detected silence, prompting continuation');
+          emptyTranscriptCount = 0;
+          lastLLMCallTime = Date.now();
+          // Send a continuation prompt
+          if (sTranscript) sTranscript.push({ from: 'caller', text: '[silence]', final: true });
+          llm.hear('[silence]');
+        }
+      }
       return;
     }
+    
+    // Reset empty count when we get actual text
+    emptyTranscriptCount = 0;
 
     if (msg.speech_final) {
       console.log('[Transcript] final:', text);
@@ -630,6 +651,7 @@ export function makeMediaSocket(ws) {
       }
       
       if (sTranscript) sTranscript.push({ from: 'caller', text, final: true });
+      lastLLMCallTime = Date.now();
       llm.hear(text);
     } else {
       console.log('[Transcript] interim:', text);
@@ -666,6 +688,7 @@ export function makeMediaSocket(ws) {
             lastInterimProcessed = interimBuffer;
             
             if (sTranscript) sTranscript.push({ from: 'caller', text: interimBuffer, final: true });
+            lastLLMCallTime = Date.now();
             llm.hear(interimBuffer);
             
             interimBuffer = '';
@@ -684,6 +707,7 @@ export function makeMediaSocket(ws) {
             lastInterimProcessed = interimBuffer;
             
             if (sTranscript) sTranscript.push({ from: 'caller', text: interimBuffer, final: true });
+            lastLLMCallTime = Date.now();
             llm.hear(interimBuffer);
             
             interimBuffer = '';

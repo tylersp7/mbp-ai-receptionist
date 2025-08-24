@@ -153,8 +153,15 @@ export function makeLLM(handlers, options = {}) {
    * - Response streaming not used due to TTS integration requirements
    */
   const run = async (userText) => {
-    // Add user message to conversation context
-    convo.push({ role: 'user', content: userText });
+    // Handle silence detection - continue conversation flow
+    if (userText === '[silence]') {
+      console.log('[LLM] Handling silence - continuing conversation');
+      // Don't add silence to conversation, just trigger continuation
+      userText = ''; // Let AI continue based on context
+    } else {
+      // Add user message to conversation context
+      convo.push({ role: 'user', content: userText });
+    }
     lastUserText = userText || '';
     
     // Get caller number for dynamic system prompt injection
