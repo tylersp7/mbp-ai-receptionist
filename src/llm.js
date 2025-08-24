@@ -346,12 +346,14 @@ export function makeLLM(handlers, options = {}) {
     }
     
     // Check if caller said goodbye BEFORE generating response
-    const callerSaidGoodbye = /\b(no( thanks)?|nothing else|that('s| is) all|we('re| are) good|all set|bye|goodbye|thanks,? (bye|goodbye)|thank you|end (call|the call)|hang up)\b/i.test(lastUserText || '');
+    // Exclude "text please" and "email please" from goodbye triggers
+    const isAskingForDelivery = /\b(text|email|send)\s*(me|please|it)/i.test(lastUserText || '');
+    const callerSaidGoodbye = !isAskingForDelivery && /\b(no( thanks)?|nothing else|that('s| is) all|we('re| are) good|all set|bye|goodbye|thanks,? (bye|goodbye)|thank you|end (call|the call)|hang up)\b/i.test(lastUserText || '');
     const currentLeadState = getLeadState();
     const hasBasicInfo = !!(currentLeadState.name && currentLeadState.email);
     
-    // If caller said goodbye and we have their info, override the response with goodbye
-    if (callerSaidGoodbye && hasBasicInfo && !endedOnce) {
+    // If caller said goodbye and we have their info (but not if they're asking for text/email)
+    if (callerSaidGoodbye && hasBasicInfo && !endedOnce && !isAskingForDelivery) {
       // Replace any response with the goodbye message
       text = 'Perfect—one of our bookkeepers will follow up shortly. Goodbye.';
       endedOnce = true;

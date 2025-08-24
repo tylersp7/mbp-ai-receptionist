@@ -195,6 +195,11 @@ export function makeMediaSocket(ws) {
       return true;
     }
     
+    // Business service phrases - complete thoughts about services
+    if (/\b(bookkeeping|accounting|taxes|payroll|catch[- ]?up|clean[- ]?up|quickbooks|finances?)\b/i.test(trimmed)) {
+      return true;
+    }
+    
     // Questions that might not have question marks (natural speech patterns)
     if (/^(what|which|when|how|who|where|why|can|could|would|should|may|is|are|do|does)\b/i.test(trimmed) && trimmed.split(' ').length >= 3) {
       return true;
@@ -677,9 +682,11 @@ export function makeMediaSocket(ws) {
         // Even shorter for "Hello?" and names to eliminate pauses
         const isName = /^[A-Z][a-z]+(\s+[A-Z][a-z]+)?$/i.test(text.trim());
         const isEmail = /@/.test(text); // Email addresses are complete when @ appears
+        const isService = /\b(bookkeeping|accounting|taxes|payroll|catch[- ]?up|clean[- ]?up)\b/i.test(text);
         const delay = /^hello\??$/i.test(text.trim()) ? 50 : 
                      isName ? 100 :
                      isEmail ? 100 : // Process emails quickly
+                     isService ? 100 : // Process service mentions quickly
                      text.split(' ').length <= 3 ? 150 : SPEECH_END_DELAY_MS;
         
         speechEndTimer = setTimeout(() => {
