@@ -11,12 +11,12 @@
     "start": "NODE_ENV=production node src/server.js"
   },
   "dependencies": {
-    "@deepgram/sdk": "3.13.0",
+    "@deepgram/sdk": "4.11.2",
     "dotenv": "^16.4.5",
-    "express": "^4.19.2",
-    "nodemailer": "^6.9.13",
-    "openai": "^4.53.0",
-    "twilio": "^4.23.0",
+    "express": "^5.1.0",
+    "nodemailer": "^7.0.5",
+    "openai": "^5.15.0",
+    "twilio": "^5.8.0",
     "ws": "^8.18.0"
   },
   "devDependencies": {
