@@ -21,6 +21,6 @@
   },
   "devDependencies": {
     "@sentry/node": "^10.5.0",
-    "@sentry/profiling-node": "^10.5.0"
+    "@sentry/profiling-node": "^10.29.0"
   }
 }
