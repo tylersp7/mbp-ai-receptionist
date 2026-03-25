@@ -51,7 +51,7 @@ const required = [
   'TWILIO_ACCOUNT_SID', // Twilio account identifier
   'TWILIO_AUTH_TOKEN',  // Twilio authentication token
   'DEEPGRAM_API_KEY',   // Speech-to-text API key
-  'OPENAI_API_KEY',     // LLM API key for conversation handling
+  'ANTHROPIC_API_KEY',  // Claude LLM API key for conversation handling
   'GMAIL_USER',         // Gmail account for sending summaries
   'EMAIL_TO'            // Destination email for call summaries
 ];
@@ -260,6 +260,11 @@ wss.on('connection', (ws, req) => {
  */
 
 const PORT = process.env.PORT || 8080;
+
+// Initialize database before starting server
+import { initDb } from './db.js';
+await initDb();
+
 server.listen(PORT, () => console.log(`AI Receptionist listening on :${PORT}`));
 
 /**

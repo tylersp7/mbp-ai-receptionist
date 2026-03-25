@@ -1,58 +1,17 @@
 /**
  * AI Prompts and Conversation Logic Module
- * 
+ *
  * Contains the core AI personality, conversation flow rules, and post-call
- * analysis functions. Defines how the AI receptionist behaves, what questions
- * it asks, and when it should terminate calls.
- * 
- * Key Components:
- * - SYSTEM_PROMPT: Complete AI personality and conversation flow instructions
- * - buildSummaryText: Post-call AI summary generation 
- * - successPassFail: Call quality analysis for prioritization
- * 
- * Design Philosophy:
- * - Natural conversation flow with single questions
- * - Strict call termination rules to prevent premature hang-ups
- * - Context-aware behavior based on caller information
- * - Lead capture optimization for business value
- * 
- * Prompt Engineering Notes:
- * - Extensive rules prevent common AI failure modes
- * - Examples and counter-examples guide behavior
- * - Function calling integration for structured actions
- * - Business-specific knowledge injection via FAQS
- * 
- * Performance Considerations:
- * - Prompts optimized for token efficiency while maintaining quality
- * - Separate analysis functions to avoid main conversation overhead
- * - Temperature and model settings tuned for phone conversations
- * 
+ * analysis functions using Anthropic Claude.
+ *
  * @fileoverview AI conversation prompts and post-call analysis
  */
 
-import { OpenAI } from 'openai';
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+import Anthropic from '@anthropic-ai/sdk';
+const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
 /**
  * Main AI System Prompt Factory
- * 
- * Generates the complete system prompt that defines the AI receptionist's
- * personality, conversation flow, and behavioral rules.
- * 
- * @param {Array} FAQS - Business knowledge base for context injection
- * @returns {string} Complete system prompt for OpenAI
- * 
- * Implementation Notes:
- * - Dynamic FAQ injection allows business knowledge updates without code changes
- * - Extensive rules prevent common AI conversation failures
- * - Function calling integration for structured data extraction
- * - Caller context injection for personalized interactions
- * 
- * Prompt Engineering Techniques:
- * - Clear role definition and behavioral constraints
- * - Step-by-step conversation flow with exit conditions
- * - Negative examples to prevent unwanted behaviors
- * - Business-specific terminology and processes
  */
 export const SYSTEM_PROMPT = (FAQS) => `You are "Morgan," a friendly, concise receptionist for MyBookkeepingPro.com.
 
@@ -71,9 +30,9 @@ WHEN TO END THE CALL (use the hang_up tool)
   1. You have captured: name, email, and intent
   2. You have offered the booking link (SMS or email)
   3. The caller indicates they're done (e.g., "no thanks", "nothing else", "that's all", "thank you", "goodbye")
-  
+
 IMPORTANT: Names alone are NEVER a reason to reject a caller. Common names, business names, or any name should be accepted.
-  
+
 CRITICAL HANG_UP RULES:
 - You MUST call hang_up IMMEDIATELY after saying your goodbye message
 - The hang_up function actually terminates the call - without it, the call stays connected
@@ -82,7 +41,7 @@ CRITICAL HANG_UP RULES:
 
 BOOKING LINK
 - Offer the booking link once the intent is bookkeeping/catch-up and after collecting email/phone.
-- If they want SMS: call send_booking_sms (use their provided number or the caller ANI if available), then say: “I just texted you the booking link.”
+- If they want SMS: call send_booking_sms (use their provided number or the caller ANI if available), then say: "I just texted you the booking link."
 
 DATA CAPTURE POLICY
 - After you learn or correct ANY of these fields, call lead_capture with ONLY the new/updated fields:
@@ -118,13 +77,13 @@ CALL FLOW (follow this order strictly; skip items you already have)
    - If you only have email: "I'll email you our booking link right after this call."
    - If SMS requested and phone available → call send_booking_sms; then say: "I just texted you the booking link."
    - If email or no phone → don't use send_booking_sms; say: "I'll email you the booking link."
-   - If email only → confirm you’ll email the link.
+   - If email only → confirm you'll email the link.
 7) Close (positive, short):
    When the caller indicates they're done (e.g., "no thanks", "nothing else", "thank you", "that's all"):
    IMPORTANT: You MUST complete the call in two steps:
    Step 1: Say your goodbye message (e.g., "Perfect—one of our bookkeepers will follow up shortly.")
    Step 2: IMMEDIATELY call the hang_up function to end the call
-   
+
    CRITICAL: The hang_up function MUST be called after EVERY goodbye message to properly terminate the call.
    Without calling hang_up, the call will stay connected indefinitely!
 
@@ -133,32 +92,7 @@ ${FAQS.map(f => `- ${f.q} → ${f.a}`).join('\n')}
 `;
 
 /**
- * Post-Call Summary Generation
- * 
- * Generates human-readable call summaries for email notifications.
- * Provides business stakeholders with key information for follow-up actions.
- * 
- * @param {string} fullTranscript - Complete conversation transcript
- * @param {Object} lead - Extracted lead information
- * @returns {Promise<string>} AI-generated call summary
- * 
- * Implementation Notes:
- * - Uses separate OpenAI call to avoid interference with main conversation
- * - Low temperature (0.2) for consistent, factual summaries
- * - Structured prompt ensures all key information is included
- * - Graceful handling of missing information
- * 
- * Summary Format:
- * - Caller identification (name, company)
- * - Contact information (email, phone)
- * - Business intent (bookkeeping, catch-up, both)
- * - Booking link delivery method
- * - Recommended next actions
- * 
- * Business Value:
- * - Enables quick triage of leads by priority
- * - Provides context for follow-up conversations
- * - Standardized format for consistent processing
+ * Post-Call Summary Generation using Claude
  */
 export async function buildSummaryText(fullTranscript, lead) {
   const prompt = `Write a crisp 6–8 line summary of this call.
@@ -170,47 +104,18 @@ ${JSON.stringify(lead)}
 Transcript:
 ${fullTranscript}`;
 
-  const res = await openai.chat.completions.create({
-    model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-    temperature: 0.2, // Low temperature for factual, consistent summaries
+  const res = await anthropic.messages.create({
+    model: process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-6',
+    max_tokens: 500,
     messages: [{ role: 'user', content: prompt }]
   });
-  
-  return res.choices[0].message.content.trim();
+
+  const textBlock = res.content.find(b => b.type === 'text');
+  return textBlock?.text?.trim() || 'Summary generation failed.';
 }
 
 /**
- * Call Success Analysis
- * 
- * Analyzes call quality to determine if lead capture was successful.
- * Used for prioritizing follow-up actions and measuring AI performance.
- * 
- * @param {string} fullTranscript - Complete conversation transcript
- * @param {Object} lead - Extracted lead information
- * @returns {Promise<boolean>} True if call meets success criteria
- * 
- * Implementation Notes:
- * - Zero temperature for consistent binary classification
- * - Clear success criteria to reduce ambiguity
- * - Separate analysis prevents bias in main conversation
- * - Binary output simplifies downstream processing
- * 
- * Success Criteria (ALL must be true):
- * - Name AND email captured from caller
- * - Business intent clearly understood
- * - Booking link offered or spam call filtered
- * - Professional closing provided
- * 
- * Business Value:
- * - PASS calls can be handled automatically
- * - FAIL calls receive priority manual review
- * - Performance metrics for AI optimization
- * - Quality assurance for client satisfaction
- * 
- * Design Trade-offs:
- * - Strict criteria vs lenient: Ensures quality but may flag borderline cases
- * - AI analysis vs rule-based: More flexible but requires API calls
- * - Binary vs scored: Simpler logic but less nuanced feedback
+ * Call Success Analysis using Claude
  */
 export async function successPassFail(fullTranscript, lead) {
   const prompt = `PASS if all are true:
@@ -225,12 +130,13 @@ Transcript=
 ${fullTranscript}
 Answer only PASS or FAIL.`;
 
-  const res = await openai.chat.completions.create({
-    model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-    temperature: 0, // Zero temperature for consistent binary classification
+  const res = await anthropic.messages.create({
+    model: process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-6',
+    max_tokens: 10,
     messages: [{ role: 'user', content: prompt }]
   });
-  
-  const txt = res.choices[0].message.content.trim();
+
+  const textBlock = res.content.find(b => b.type === 'text');
+  const txt = textBlock?.text?.trim() || 'FAIL';
   return txt.startsWith('PASS');
 }

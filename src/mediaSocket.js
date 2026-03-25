@@ -960,4 +960,51 @@ async function sendSummaryEmail({ callId, transcript, lead }) {
   
   // Send email asynchronously (errors logged but don't crash call cleanup)
   await sendEmail({ subject, html });
+
+  // Persist to database (non-blocking, non-fatal)
+  let hubspotResult = null;
+  try {
+    const { saveCall, saveLead } = await import('./db.js');
+    await saveCall({
+      callId,
+      callerNumber: lead.phone || null,
+      startedAt: new Date(),
+      endedAt: new Date(),
+      durationSeconds: null,
+      pass,
+      summary,
+      transcript: fullText,
+    });
+  } catch (e) {
+    console.error('[DB] Save error (non-fatal):', e.message);
+  }
+
+  // Create lead in HubSpot (non-blocking, non-fatal)
+  try {
+    const { createLeadInHubSpot } = await import('./hubspot.js');
+    hubspotResult = await createLeadInHubSpot(lead, summary);
+    if (hubspotResult) {
+      console.log('[HubSpot] Lead created — contact:', hubspotResult.contactId, 'deal:', hubspotResult.dealId);
+    }
+  } catch (e) {
+    console.error('[HubSpot] Integration error (non-fatal):', e.message);
+  }
+
+  // Save lead with HubSpot IDs
+  try {
+    const { saveLead } = await import('./db.js');
+    await saveLead({
+      callId,
+      name: lead.name,
+      email: lead.email,
+      company: lead.company,
+      phone: lead.phone,
+      intent: lead.intent,
+      bookingDelivered: !!lead.bookingDelivered,
+      hubspotContactId: hubspotResult?.contactId || null,
+      hubspotDealId: hubspotResult?.dealId || null,
+    });
+  } catch (e) {
+    console.error('[DB] Save lead error (non-fatal):', e.message);
+  }
 }

@@ -10,7 +10,10 @@ export default function twilioSay(req, res) {
   const twiml = new VoiceResponse();
 
   const text = (callSid && dequeueSay(callSid)) || 'One moment, please.';
-  twiml.say({ voice: 'Polly.Joanna' }, text);
+  // Use Google WaveNet for more natural-sounding voice
+  // Phase 2: Replace with Cartesia Sonic-3 streaming TTS (40ms latency)
+  const voice = process.env.TTS_VOICE || 'Google.en-US-Journey-F';
+  twiml.say({ voice }, text);
 
   if (isFinal) {
     // Add a 1-second pause before hanging up to let the goodbye message complete

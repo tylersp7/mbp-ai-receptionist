@@ -23,13 +23,16 @@ export const config = {
     sampleRate: 8000,
   },
   
-  // OpenAI
-  openai: {
-    apiKey: process.env.OPENAI_API_KEY,
-    model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-    temperature: Number(process.env.OPENAI_TEMPERATURE || 0.5),
-    ttsVoice: process.env.OPENAI_TTS_VOICE || 'sage',
-    maxTokens: Number(process.env.OPENAI_MAX_TOKENS || 500),
+  // Anthropic Claude (LLM)
+  anthropic: {
+    apiKey: process.env.ANTHROPIC_API_KEY,
+    model: process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-6',
+    maxTokens: Number(process.env.ANTHROPIC_MAX_TOKENS || 500),
+  },
+
+  // TTS (Twilio built-in for now, Cartesia upgrade planned)
+  tts: {
+    voice: process.env.TTS_VOICE || 'sage',
   },
   
   // Gmail
@@ -92,7 +95,7 @@ export function validateConfig() {
     ['twilio.accountSid', config.twilio.accountSid],
     ['twilio.authToken', config.twilio.authToken],
     ['deepgram.apiKey', config.deepgram.apiKey],
-    ['openai.apiKey', config.openai.apiKey],
+    ['anthropic.apiKey', config.anthropic.apiKey],
     ['gmail.user', config.gmail.user],
     ['email.to', config.email.to],
   ];
@@ -100,11 +103,14 @@ export function validateConfig() {
   const missing = required.filter(([name, value]) => !value).map(([name]) => name);
   
   if (missing.length > 0) {
-    throw new Error(`Missing required configuration: ${missing.join(', ')}`);\n  }
-  
+    throw new Error(`Missing required configuration: ${missing.join(', ')}`);
+  }
+
   // Warn about Gmail configuration
-  if (!config.gmail.appPassword && 
+  if (!config.gmail.appPassword &&
       !(config.gmail.clientId && config.gmail.clientSecret && config.gmail.refreshToken)) {
-    console.warn('[Config] Gmail not fully configured: set GMAIL_APP_PASSWORD or OAuth2 credentials');\n  }
-  
-  return true;\n}
+    console.warn('[Config] Gmail not fully configured: set GMAIL_APP_PASSWORD or OAuth2 credentials');
+  }
+
+  return true;
+}

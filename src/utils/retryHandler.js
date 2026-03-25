@@ -48,7 +48,7 @@ export const retryConfigs = {
       return error.code === 20429 || error.code >= 500;
     }
   },
-  openai: {
+  anthropic: {
     maxAttempts: 3,
     initialDelay: 1000,
     shouldRetry: (error) => {
