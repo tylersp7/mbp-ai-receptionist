@@ -108,6 +108,36 @@ app.use(express.json()); // JSON payloads if needed
 app.post('/twilio/say', twilioSay);       // Text-to-speech endpoint
 app.post('/twilio/hangup', twilioHangup); // Call termination endpoint
 
+// Voicemail fallback (used when main app is down)
+import twilioFallback, { twilioFallbackComplete } from './twilioFallback.js';
+app.post('/twilio/fallback', twilioFallback);
+app.post('/twilio/fallback-complete', twilioFallbackComplete);
+
+// Recording status callback — logs recording URL for DB storage
+app.post('/twilio/recording-status', (req, res) => {
+  const { CallSid, RecordingUrl, RecordingSid, RecordingStatus } = req.body || {};
+  if (RecordingStatus === 'completed' && RecordingUrl) {
+    console.log('[Recording] Completed:', RecordingSid, 'URL:', RecordingUrl, 'Call:', CallSid);
+    // Store recording URL in DB (async, non-blocking)
+    import('./db.js').then(({ saveCall }) =>
+      saveCall({ callId: CallSid, recordingUrl: `${RecordingUrl}.mp3` })
+    ).catch(e => console.error('[Recording] DB save error:', e.message));
+  }
+  res.sendStatus(204);
+});
+
+// Analytics endpoint (Tailscale-only access recommended via nginx)
+import { getAnalyticsJson } from './analytics.js';
+app.get('/api/analytics', async (req, res) => {
+  try {
+    const days = parseInt(req.query.days) || 30;
+    const data = await getAnalyticsJson(days);
+    res.json(data);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 /**
  * Enhanced Health Check Endpoint
  * 

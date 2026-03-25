@@ -49,6 +49,9 @@ export async function initDb() {
         pass BOOLEAN,
         summary TEXT,
         transcript TEXT,
+        tenant_id TEXT,
+        prompt_variant TEXT,
+        recording_url TEXT,
         created_at TIMESTAMPTZ DEFAULT NOW()
       );
 
@@ -80,23 +83,26 @@ export async function initDb() {
 /**
  * Save a completed call record
  */
-export async function saveCall({ callId, callerNumber, startedAt, endedAt, durationSeconds, pass, summary, transcript }) {
+export async function saveCall({ callId, callerNumber, startedAt, endedAt, durationSeconds, pass, summary, transcript, tenantId, promptVariant, recordingUrl }) {
   if (useMemory) {
-    memoryStore.calls.push({ callId, callerNumber, startedAt, endedAt, durationSeconds, pass, summary, transcript, createdAt: new Date() });
+    memoryStore.calls.push({ callId, callerNumber, startedAt, endedAt, durationSeconds, pass, summary, transcript, tenantId, promptVariant, recordingUrl, createdAt: new Date() });
     return;
   }
 
   try {
     await pool.query(
-      `INSERT INTO calls (call_id, caller_number, started_at, ended_at, duration_seconds, pass, summary, transcript)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      `INSERT INTO calls (call_id, caller_number, started_at, ended_at, duration_seconds, pass, summary, transcript, tenant_id, prompt_variant, recording_url)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
        ON CONFLICT (call_id) DO UPDATE SET
          ended_at = EXCLUDED.ended_at,
          duration_seconds = EXCLUDED.duration_seconds,
          pass = EXCLUDED.pass,
          summary = EXCLUDED.summary,
-         transcript = EXCLUDED.transcript`,
-      [callId, callerNumber, startedAt, endedAt, durationSeconds, pass, summary, transcript]
+         transcript = EXCLUDED.transcript,
+         tenant_id = EXCLUDED.tenant_id,
+         prompt_variant = EXCLUDED.prompt_variant,
+         recording_url = EXCLUDED.recording_url`,
+      [callId, callerNumber, startedAt, endedAt, durationSeconds, pass, summary, transcript, tenantId, promptVariant, recordingUrl]
     );
     console.log('[DB] Call saved:', callId);
   } catch (e) {

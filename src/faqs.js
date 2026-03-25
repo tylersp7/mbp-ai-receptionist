@@ -1,3 +1,5 @@
+import { FAQS_SBS } from './faqs-sbs.js';
+
 // Tailored FAQs compiled from site pages (services, who we serve, pricing, contact).
 export const FAQS = [
   {
@@ -29,3 +31,8 @@ export const FAQS = [
     a: 'If the caller is selling services, is an AI/robocall, or asks for “the owner,” Morgan will end the call politely and hang up.'
   }
 ];
+
+export function getFaqs(tenantId) {
+  if (tenantId === 'sbs') return FAQS_SBS;
+  return FAQS; // default = MBP
+}

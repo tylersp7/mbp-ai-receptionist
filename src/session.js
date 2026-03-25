@@ -98,11 +98,12 @@ export function getSession(callSid) {
       summaryTimer: null,    // Delayed summary email timer (cancellable)
       summarySent: false,    // Prevents duplicate summary emails
       callerNumber: null,    // Caller's phone number from Twilio
+      tenant: null,          // Tenant config for multi-tenant routing
       lead: {               // Extracted lead information
-        name: null, 
-        email: null, 
-        company: null, 
-        phone: null, 
+        name: null,
+        email: null,
+        company: null,
+        phone: null,
         intent: null
       },
       bookingDelivered: false, // Tracks if booking link was sent
@@ -315,6 +316,34 @@ export function setCallerNumber(callSid, number) {
   }
   
   return session.callerNumber;
+}
+
+/**
+ * Tenant Management
+ *
+ * Stores and retrieves the tenant config for a given call session.
+ */
+
+/**
+ * Get Tenant Config for Call
+ * @param {string} callSid - Call session identifier
+ * @returns {Object|null} Tenant configuration object
+ */
+export function getSessionTenant(callSid) {
+  return getSession(callSid).tenant;
+}
+
+/**
+ * Set Tenant Config for Call (once only)
+ * @param {string} callSid - Call session identifier
+ * @param {Object} tenant - Tenant configuration object
+ */
+export function setSessionTenant(callSid, tenant) {
+  const session = getSession(callSid);
+  if (!session.tenant && tenant) {
+    session.tenant = tenant;
+    console.log('[Session] Stored tenant:', tenant.id, tenant.name);
+  }
 }
 
 /**

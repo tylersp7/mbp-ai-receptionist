@@ -32,7 +32,7 @@ function buildTransport() {
 let transporter;
 function ensureTransport() { if (!transporter) transporter = buildTransport(); return transporter; }
  
-export async function sendEmail({ subject, html }) {
+export async function sendEmail({ subject, html, to }) {
   if (process.env.DISABLE_EMAIL === 'true') {
     console.warn('[email] disabled via env'); return null;
   }
@@ -43,7 +43,7 @@ export async function sendEmail({ subject, html }) {
     return await withRetry(
       () => t.sendMail({
         from: process.env.GMAIL_USER,
-        to: process.env.EMAIL_TO,
+        to: to || process.env.EMAIL_TO,
         subject: subject.slice(0, 200), // Limit subject length
         html: html.slice(0, 500000), // Limit email size to 500KB
         textEncoding: 'base64'

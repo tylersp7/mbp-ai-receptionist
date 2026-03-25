@@ -72,7 +72,7 @@ async function findContactByEmail(email) {
  * @param {string} callSummary - AI-generated call summary
  * @returns {Object|null} Created/updated contact and deal IDs
  */
-export async function createLeadInHubSpot(lead, callSummary = '') {
+export async function createLeadInHubSpot(lead, callSummary = '', { pipeline = 'default' } = {}) {
   if (!process.env.HUBSPOT_ACCESS_TOKEN) {
     console.log('[HubSpot] Skipping — no access token configured');
     return null;
@@ -124,7 +124,7 @@ export async function createLeadInHubSpot(lead, callSummary = '') {
       const deal = await hubspotRequest('/crm/v3/objects/deals', 'POST', {
         properties: {
           dealname: dealName,
-          pipeline: 'default',
+          pipeline,
           dealstage: 'appointmentscheduled',
           lead_source: 'AI Receptionist',
           description: `Source: Inbound phone call\nIntent: ${lead.intent || 'unknown'}\nCompany: ${lead.company || 'unknown'}`,

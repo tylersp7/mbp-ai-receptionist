@@ -10,7 +10,7 @@
 
 import Anthropic from '@anthropic-ai/sdk';
 import { SYSTEM_PROMPT } from './prompts.js';
-import { FAQS } from './faqs.js';
+import { FAQS, getFaqs } from './faqs.js';
 import { withRetry, retryConfigs } from './utils/retryHandler.js';
 import { CircuitBreaker } from './utils/circuitBreaker.js';
 
@@ -64,7 +64,7 @@ export function makeLLM(handlers, options = {}) {
           email: { type: 'string', description: 'Caller email address' },
           company: { type: 'string', description: 'Caller company/business name' },
           phone: { type: 'string', description: 'Caller phone number' },
-          intent: { type: 'string', enum: ['bookkeeping', 'catchup', 'both'], description: 'Service intent' }
+          intent: { type: 'string', description: 'Service intent (e.g. bookkeeping, catchup, both, automation, integration, consulting)' }
         }
       }
     },
@@ -109,8 +109,10 @@ export function makeLLM(handlers, options = {}) {
 
     const callerNumber = options.getCallerNumber ? options.getCallerNumber() : null;
 
-    // Build system prompt with caller context
-    let systemPrompt = SYSTEM_PROMPT(FAQS);
+    // Build system prompt with caller context and tenant-specific FAQs
+    const tenant = options.tenant || {};
+    const tenantFaqs = getFaqs(tenant.id);
+    let systemPrompt = SYSTEM_PROMPT(tenantFaqs, tenant);
     if (callerNumber) {
       systemPrompt += `\n\nCALLER CONTEXT:\n- The caller is calling from: ${callerNumber}\n- When asking for phone confirmation, you can reference "the number you're calling from" or mention the specific number.`;
     }
@@ -293,7 +295,7 @@ export function makeLLM(handlers, options = {}) {
     const hasBasicInfo = !!(currentLeadState.name && currentLeadState.email);
 
     if (callerSaidGoodbye && hasBasicInfo && !endedOnce && !isAskingForDelivery) {
-      text = 'Perfect—one of our bookkeepers will follow up shortly. Goodbye.';
+      text = 'Perfect—one of our team members will follow up shortly. Goodbye.';
       endedOnce = true;
       convo.push({ role: 'assistant', content: text });
       console.log('[Auto-termination] Delivering goodbye message');
@@ -302,7 +304,7 @@ export function makeLLM(handlers, options = {}) {
       return hang();
     }
 
-    const isGoodbyeMessage = text && /\b(thanks for calling|we'?ll follow up shortly|goodbye|have a (great|good|nice) day|perfect.*bookkeeper.*follow up|one of our bookkeepers will follow up)\b/i.test(text);
+    const isGoodbyeMessage = text && /\b(thanks for calling|we'?ll follow up shortly|goodbye|have a (great|good|nice) day|perfect.*(bookkeeper|team member).*follow up|one of our (bookkeepers|team members) will follow up)\b/i.test(text);
 
     if (text) {
       convo.push({ role: 'assistant', content: text });
@@ -330,7 +332,12 @@ export function makeLLM(handlers, options = {}) {
     start: async () => {
       if (state.started) return;
       state.started = true;
-      const greeting = "Hello, thank you for calling My Bookkeeping Pro dot com. I'm Morgan. May I have your name please?";
+      const businessName = options.tenant?.name || 'My Bookkeeping Pro';
+      const receptionistName = options.tenant?.receptionist || 'Morgan';
+      const isAfterHours = options.afterHours || false;
+      const greeting = isAfterHours
+        ? `Hello, thank you for calling ${businessName}. We're currently outside of business hours, but I'm ${receptionistName} and I'd love to take your information so we can follow up first thing. May I have your name please?`
+        : `Hello, thank you for calling ${businessName}. I'm ${receptionistName}. May I have your name please?`;
       convo.push({ role: 'assistant', content: greeting });
       await say(greeting);
     },

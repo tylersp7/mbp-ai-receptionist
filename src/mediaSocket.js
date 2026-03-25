@@ -44,8 +44,11 @@ import {
   getCallerNumber,
   setCallerNumber,
   isBookingDelivered,
-  markBookingDelivered
+  markBookingDelivered,
+  getSessionTenant,
+  setSessionTenant
 } from './session.js';
+import { tenants, defaultTenant } from './tenants.js';
 import { sanitize } from './utils/sanitizer.js';
 import { withRetry, retryConfigs } from './utils/retryHandler.js';
 
@@ -203,8 +206,8 @@ export function makeMediaSocket(ws) {
       return true;
     }
     
-    // Business service phrases - complete thoughts about services
-    if (/\b(bookkeeping|accounting|taxes|payroll|catch[- ]?up|clean[- ]?up|quickbooks|finances?)\b/i.test(trimmed)) {
+    // Business service phrases - complete thoughts about services (MBP + SBS keywords)
+    if (/\b(bookkeeping|accounting|taxes|payroll|catch[- ]?up|clean[- ]?up|quickbooks|finances?|automation|n8n|api|integration|testing|qa|vps|docker|workflow)\b/i.test(trimmed)) {
       return true;
     }
     
@@ -566,15 +569,17 @@ export function makeMediaSocket(ws) {
         return;
       }
       console.log('[SMS] sending to:', dest);
-      const url = process.env.BOOKING_URL || 'https://mybookkeepingpro.com/contact/';
-      await sendSMS({ to: dest, body: `Thanks for calling My Bookkeeping Pro! Book a time here: ${url}` });
+      const sessionTenant = callId ? (getSessionTenant(callId) || defaultTenant) : defaultTenant;
+      const url = sessionTenant.bookingUrl || process.env.BOOKING_URL || 'https://mybookkeepingpro.com/contact/';
+      await sendSMS({ to: dest, body: `Thanks for calling ${sessionTenant.name}! Book a time here: ${url}` });
     }
-  }, { 
+  }, {
     convoRef: null,
     getCallerNumber: () => callId ? getCallerNumber(callId) : null,
     getLeadData: () => callId ? getLeadData(callId) : { name: null, email: null, company: null, phone: null, intent: null },
     isBookingDelivered: () => callId ? isBookingDelivered(callId) : false,
-    markBookingDelivered: () => callId && markBookingDelivered(callId)
+    markBookingDelivered: () => callId && markBookingDelivered(callId),
+    get tenant() { return callId ? (getSessionTenant(callId) || defaultTenant) : defaultTenant; }
   });
 
   // Deepgram events
@@ -695,7 +700,7 @@ export function makeMediaSocket(ws) {
                       words.every(w => /^[a-z]+$/i.test(w)) &&
                       !/^(yes|no|yeah|nope|okay|ok|sure|thanks|hello|hi|hey|goodbye|bye|please|sorry|excuse|what|who|where|when|why|how)$/i.test(text.trim());
         const isEmail = /@/.test(text); // Email addresses are complete when @ appears
-        const isService = /\b(bookkeeping|accounting|taxes|payroll|catch[- ]?up|clean[- ]?up)\b/i.test(text);
+        const isService = /\b(bookkeeping|accounting|taxes|payroll|catch[- ]?up|clean[- ]?up|automation|n8n|api|integration|testing|qa|vps|docker|workflow)\b/i.test(text);
         const delay = /^hello\??$/i.test(text.trim()) ? 50 : 
                      isName ? 100 :
                      isEmail ? 100 : // Process emails quickly
@@ -780,7 +785,20 @@ export function makeMediaSocket(ws) {
       switch (json.event) {
         case 'start': {
           callId = json.start?.callSid;
-          // Capture phone number from first connection, persist it  
+          // Resolve tenant from stream parameter and store on session
+          const tenantIdParam = json.start?.customParameters?.tenantId;
+          if (callId && tenantIdParam) {
+            const matchedTenant = Object.values(tenants).find(t => t.id === tenantIdParam) || defaultTenant;
+            setSessionTenant(callId, matchedTenant);
+          }
+          // Capture after-hours flag
+          const afterHoursParam = json.start?.customParameters?.afterHours === '1';
+          if (callId && afterHoursParam) {
+            // Store on session for LLM access
+            const session = getLeadData(callId);
+            if (session) session._afterHours = true;
+          }
+          // Capture phone number from first connection, persist it
           const incomingPhone = json.start?.customParameters?.from;
           if (incomingPhone && callId) {
             const sanitizedPhone = sanitize.phone(incomingPhone);
@@ -858,9 +876,10 @@ export function makeMediaSocket(ws) {
       // Get current lead data from session
       const leadSnapshot = { ...getLeadData(callId) };
       console.log('[Debug] Creating lead snapshot for email:', leadSnapshot);
+      const tenantSnapshot = getSessionTenant(callId) || defaultTenant;
       scheduleSummary(callId, async () => {
         try {
-          await sendSummaryEmail({ callId, transcript: sTranscript || [], lead: leadSnapshot });
+          await sendSummaryEmail({ callId, transcript: sTranscript || [], lead: leadSnapshot, tenant: tenantSnapshot });
           markSummarySent(callId);
         } catch (e) {
           console.error('[sendSummaryEmail] deferred error', e);
@@ -912,7 +931,7 @@ async function safeClose(ws) {
  * - Transcript sanitization handles large conversation logs
  * - Email sending is fire-and-forget to avoid blocking cleanup
  */
-async function sendSummaryEmail({ callId, transcript, lead }) {
+async function sendSummaryEmail({ callId, transcript, lead, tenant }) {
   console.log('[Email] lead data:', JSON.stringify(lead, null, 2));
   
   // Dynamic import to avoid circular dependencies
@@ -937,12 +956,15 @@ async function sendSummaryEmail({ callId, transcript, lead }) {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#039;');
   
+  // Resolve tenant for email routing
+  const emailTenant = tenant || defaultTenant;
+
   // Construct email with clear priority indicator in subject
-  const subject = `[AI Receptionist] ${lead?.name || 'No Name'} – ${lead?.intent || 'No Intent'} – ${pass ? 'PASS' : 'NEEDS REVIEW'} (${callId || ''})`;
-  
+  const subject = `[AI Receptionist][${emailTenant.name}] ${lead?.name || 'No Name'} – ${lead?.intent || 'No Intent'} – ${pass ? 'PASS' : 'NEEDS REVIEW'} (${callId || ''})`;
+
   // Generate HTML email with structured information
   const html = `
-  <h2>Call Summary (${pass ? 'PASS' : 'NEEDS REVIEW'})</h2>
+  <h2>${escapeHtml(emailTenant.name)} — Call Summary (${pass ? 'PASS' : 'NEEDS REVIEW'})</h2>
   <p>${escapeHtml(summary).replace(/\n/g, '<br/>')}</p>
   <hr/>
   <h3>Lead Info</h3>
@@ -958,8 +980,8 @@ async function sendSummaryEmail({ callId, transcript, lead }) {
   <pre style="white-space:pre-wrap">${escapeHtml(fullText)}</pre>
   `;
   
-  // Send email asynchronously (errors logged but don't crash call cleanup)
-  await sendEmail({ subject, html });
+  // Send email to tenant-specific recipient
+  await sendEmail({ subject, html, to: emailTenant.emailTo });
 
   // Persist to database (non-blocking, non-fatal)
   let hubspotResult = null;
@@ -982,7 +1004,7 @@ async function sendSummaryEmail({ callId, transcript, lead }) {
   // Create lead in HubSpot (non-blocking, non-fatal)
   try {
     const { createLeadInHubSpot } = await import('./hubspot.js');
-    hubspotResult = await createLeadInHubSpot(lead, summary);
+    hubspotResult = await createLeadInHubSpot(lead, summary, { pipeline: emailTenant.hubspotPipeline || 'default' });
     if (hubspotResult) {
       console.log('[HubSpot] Lead created — contact:', hubspotResult.contactId, 'deal:', hubspotResult.dealId);
     }
@@ -1006,5 +1028,13 @@ async function sendSummaryEmail({ callId, transcript, lead }) {
     });
   } catch (e) {
     console.error('[DB] Save lead error (non-fatal):', e.message);
+  }
+
+  // Send WhatsApp notification for new leads (non-blocking, non-fatal)
+  try {
+    const { notifyNewLead } = await import('./notifications.js');
+    await notifyNewLead(lead, emailTenant.name, pass);
+  } catch (e) {
+    console.error('[Notification] WhatsApp alert error (non-fatal):', e.message);
   }
 }
