@@ -27,6 +27,7 @@ import twilioHangup from './twilioHangup.js';
 import { metrics } from './utils/metrics.js';
 import { RateLimiter } from './utils/rateLimiter.js';
 import { sessions } from './session.js';
+import { validateTwilioSignature } from './utils/twilioAuth.js';
 
 /**
  * Environment Configuration Validation
@@ -104,17 +105,17 @@ app.use(express.json()); // JSON payloads if needed
  * Called via Twilio's REST API to control active calls.
  */
 
-// TwiML endpoints for call control
-app.post('/twilio/say', twilioSay);       // Text-to-speech endpoint
-app.post('/twilio/hangup', twilioHangup); // Call termination endpoint
+// TwiML endpoints for call control (Twilio signature validated)
+app.post('/twilio/say', validateTwilioSignature, twilioSay);       // Text-to-speech endpoint
+app.post('/twilio/hangup', validateTwilioSignature, twilioHangup); // Call termination endpoint
 
 // Voicemail fallback (used when main app is down)
 import twilioFallback, { twilioFallbackComplete } from './twilioFallback.js';
-app.post('/twilio/fallback', twilioFallback);
-app.post('/twilio/fallback-complete', twilioFallbackComplete);
+app.post('/twilio/fallback', validateTwilioSignature, twilioFallback);
+app.post('/twilio/fallback-complete', validateTwilioSignature, twilioFallbackComplete);
 
-// Recording status callback — logs recording URL for DB storage
-app.post('/twilio/recording-status', (req, res) => {
+// Recording status callback — logs recording URL for DB storage (Twilio signature validated)
+app.post('/twilio/recording-status', validateTwilioSignature, (req, res) => {
   const { CallSid, RecordingUrl, RecordingSid, RecordingStatus } = req.body || {};
   if (RecordingStatus === 'completed' && RecordingUrl) {
     console.log('[Recording] Completed:', RecordingSid, 'URL:', RecordingUrl, 'Call:', CallSid);
@@ -204,7 +205,7 @@ app.get('/health', (_req, res) => {
  * - Returns 429 for rate limit violations
  * - Metrics capture both successful and rate-limited requests
  */
-app.post('/twilio/voice', (req, res, next) => {
+app.post('/twilio/voice', validateTwilioSignature, (req, res, next) => {
   // Extract client IP for rate limiting (handle proxy headers)
   const ip = req.ip || req.connection.remoteAddress;
   

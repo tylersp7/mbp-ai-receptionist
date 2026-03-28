@@ -2,15 +2,8 @@ import twilio from 'twilio';
 import { getTenant, isAfterHours } from './tenants.js';
 
 export default function twilioWebhook(req, res) {
-  // Verify the request signature (security)
-  const signature = req.headers['x-twilio-signature'];
-  const ok = twilio.validateRequest(
-    process.env.TWILIO_AUTH_TOKEN,
-    signature,
-    `${process.env.PUBLIC_BASE_URL}/twilio/voice`,
-    req.body
-  );
-  if (!ok) return res.status(403).send('Invalid signature');
+  // NOTE: Twilio signature validation is handled by validateTwilioSignature
+  // middleware in server.js — no duplicate check needed here.
 
   // Look up tenant from the Twilio To number
   const toNumber = req.body?.To || '';
