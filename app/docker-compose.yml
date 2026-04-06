@@ -1,0 +1,45 @@
+services:
+  receptionist:
+    build: .
+    container_name: mbp-receptionist
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    env_file:
+      - .env
+    environment:
+      - NODE_ENV=production
+      - PORT=8080
+      - DATABASE_URL=postgresql://receptionist:${DB_PASSWORD}@receptionist-db:5432/receptionist
+    depends_on:
+      receptionist-db:
+        condition: service_healthy
+    networks:
+      - receptionist-net
+
+  receptionist-db:
+    image: postgres:17-alpine
+    container_name: mbp-receptionist-db
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=receptionist
+      - POSTGRES_PASSWORD=${DB_PASSWORD}
+      - POSTGRES_DB=receptionist
+    volumes:
+      - receptionist-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U receptionist"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - receptionist-net
+    ports:
+      - "127.0.0.1:5433:5432"
+
+volumes:
+  receptionist-pgdata:
+
+networks:
+  receptionist-net:
+    driver: bridge

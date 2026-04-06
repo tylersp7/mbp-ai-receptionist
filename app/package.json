@@ -1,0 +1,27 @@
+{
+  "name": "mbp-ai-receptionist",
+  "version": "0.2.0",
+  "type": "module",
+  "main": "src/server.js",
+  "engines": {
+    "node": "22.x"
+  },
+  "scripts": {
+    "dev": "node --watch src/server.js",
+    "start": "NODE_ENV=production node src/server.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.80.0",
+    "@deepgram/sdk": "3.13.0",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "nodemailer": "^6.9.13",
+    "pg": "^8.20.0",
+    "twilio": "^4.23.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@sentry/node": "^10.5.0",
+    "@sentry/profiling-node": "^10.5.0"
+  }
+}
