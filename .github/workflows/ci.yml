@@ -46,3 +46,8 @@ jobs:
       env:
         NODE_ENV: test
         PORT: 3001
+        # Dummy values to satisfy SDK constructors that validate at module load.
+        # Real credentials live in production env, never in CI.
+        TWILIO_ACCOUNT_SID: ACtest00000000000000000000000000000
+        TWILIO_AUTH_TOKEN: test_auth_token_for_ci_only
+        TWILIO_PHONE_NUMBER: "+15555555555"
