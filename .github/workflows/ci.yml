@@ -46,3 +46,17 @@ jobs:
       env:
         NODE_ENV: test
         PORT: 3001
+        # Dummy values to satisfy SDK constructors that validate at module load.
+        # Real credentials live in production env, never in CI.
+        TWILIO_ACCOUNT_SID: ACtest00000000000000000000000000000
+        TWILIO_AUTH_TOKEN: test_auth_token_for_ci_only
+        TWILIO_VOICE_NUMBER: "+15555555555"
+        TWILIO_MESSAGING_FROM: "+15555555555"
+        DEEPGRAM_API_KEY: test_deepgram_key_for_ci
+        ANTHROPIC_API_KEY: sk-ant-test-key-for-ci-only
+        DATABASE_URL: postgresql://test:test@localhost:5432/test
+        GMAIL_USER: ci@example.com
+        GMAIL_APP_PASSWORD: test_app_password
+        PUBLIC_BASE_URL: https://example.invalid
+        PUBLIC_WS_URL: wss://example.invalid/ws
+        EMAIL_TO: ci@example.invalid
