@@ -21,7 +21,7 @@
     "ws": "^8.18.0"
   },
   "devDependencies": {
-    "@sentry/node": "^10.5.0",
+    "@sentry/node": "^10.50.0",
     "@sentry/profiling-node": "^10.5.0"
   }
 }
