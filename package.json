@@ -11,7 +11,7 @@
     "start": "NODE_ENV=production node src/server.js"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.91.1",
+    "@anthropic-ai/sdk": "^0.95.1",
     "@deepgram/sdk": "3.13.0",
     "dotenv": "^17.4.2",
     "express": "^4.19.2",
