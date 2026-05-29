@@ -18,7 +18,7 @@
     "nodemailer": "^8.0.5",
     "pg": "^8.20.0",
     "twilio": "^4.23.0",
-    "ws": "^8.18.0"
+    "ws": "^8.21.0"
   },
   "devDependencies": {
     "@sentry/node": "^10.50.0",
