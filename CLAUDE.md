@@ -72,13 +72,13 @@ At the end of each work session, generate:
 
 ## Architecture Overview
 
-This is an AI-powered phone receptionist for My Bookkeeping Pro that handles voice calls via Twilio, transcribes speech with Deepgram, processes conversations with OpenAI, and sends summaries via Gmail.
+This is an AI-powered phone receptionist for My Bookkeeping Pro that handles voice calls via Twilio, transcribes speech with Deepgram, processes conversations with Anthropic Claude (OpenAI before March 2026), and sends summaries via Gmail. See README.md for the current architecture.
 
 ### Core Components
 
 - **src/server.js** - Express server with WebSocket support for Twilio media streams
 - **src/mediaSocket.js** - Main orchestrator handling Twilio WebSocket connections, Deepgram transcription, and LLM interactions
-- **src/llm.js** - OpenAI integration with function calling for lead capture, SMS sending, and call termination
+- **src/llm.js** - Anthropic Claude integration with tool calls for lead capture, SMS sending, and call termination
 - **src/prompts.js** - System prompts and conversation evaluation logic
 - **src/session.js** - In-memory session management with automatic TTL cleanup
 - **src/sendEmailGmail.js** - Gmail integration supporting both OAuth2 and App Password authentication
@@ -88,18 +88,17 @@ This is an AI-powered phone receptionist for My Bookkeeping Pro that handles voi
 ### Key Flows
 
 1. **Call Initiation**: Twilio webhook → Express endpoint → WebSocket connection established
-2. **Conversation**: Twilio audio → Deepgram transcription → OpenAI processing → Twilio TTS response
+2. **Conversation**: Twilio audio → Deepgram transcription → Claude processing → Twilio TTS response
 3. **Lead Capture**: AI extracts name, email, company, phone, intent using function calling
 4. **Call Summary**: Post-call email sent via Gmail with transcript and lead info
 
 ### Environment Configuration
 
-The system requires extensive environment configuration including Twilio credentials, Deepgram API key, OpenAI API key, and Gmail authentication (either OAuth2 or App Password). See `.env.example` for full configuration details.
+The system requires extensive environment configuration including Twilio credentials, Deepgram API key, Anthropic API key, and Gmail authentication (either OAuth2 or App Password). See `.env.example` for full configuration details.
 
 ### Deployment Notes
 
-- Designed for Render deployment with WebSocket support
+- Runs in Docker with Postgres (docker-compose.yml); the August 2025 version ran on Render
 - Includes graceful shutdown handling for PaaS environments
-- Session data stored in memory with TTL cleanup
+- Live call state stored in memory with TTL cleanup; call and lead history in Postgres
 - All external service integrations are error-resilient
-Use git push origin master to use web auth pushing to git which will auto deploy to Render

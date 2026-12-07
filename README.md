@@ -1,370 +1,205 @@
-# My Bookkeeping Pro — AI Receptionist System
-
-An intelligent AI-powered phone receptionist that handles incoming calls, captures leads, and provides automated follow-up for My Bookkeeping Pro through voice, SMS, and email channels.
-
-## 🎯 Overview
-
-This system provides a 24/7 virtual receptionist capable of:
-- **Intelligent Call Handling**: Natural conversation using OpenAI GPT
-- **Real-time Transcription**: Speech-to-text via Deepgram
-- **Lead Capture**: Automatic extraction of caller information
-- **Multi-channel Follow-up**: SMS booking links and email summaries
-- **Business Knowledge**: FAQ handling with company-specific information
-
-## 🚀 Quick Start
-
-### Prerequisites
-- Node.js 18+ and npm
-- Twilio account with voice + SMS capable number
-- Deepgram API key
-- OpenAI API key
-- Gmail account (OAuth2 or App Password)
-- Public URL (production) or ngrok (development)
-
-### Installation
-
-```bash
-# Clone and install
-npm i
-cp .env.example .env
-# Configure environment variables (see below)
-npm run dev  # Development mode with hot-reload
-```
-
-## 📋 Environment Configuration
-
-### Core Services
-```env
-# Server Configuration
-PORT=8080
-PUBLIC_BASE_URL=https://your-app.onrender.com
-PUBLIC_WS_URL=wss://your-app.onrender.com/stream
-
-# Twilio Configuration
-TWILIO_ACCOUNT_SID=your_account_sid
-TWILIO_AUTH_TOKEN=your_auth_token
-TWILIO_PHONE_NUMBER=+1234567890  # For voice
-TWILIO_MESSAGING_FROM=+1234567890  # For SMS
-
-# AI Services
-DEEPGRAM_API_KEY=your_deepgram_key
-OPENAI_API_KEY=your_openai_key
-OPENAI_MODEL=gpt-4-turbo-preview
-
-# Business Settings
-TO_EMAIL=recipient@example.com
-BOOKING_LINK=https://calendly.com/your-link
-```
-
-### Gmail Configuration (Choose One Method)
-
-#### Option A: OAuth2 (Recommended for Production)
-1. Go to Google Cloud Console → Create Project
-2. Enable **Gmail API**
-3. Create **OAuth Client ID** (Desktop App)
-4. Obtain refresh token with scope `https://mail.google.com/`
-5. Configure in `.env`:
-```env
-GMAIL_USER=your_email@gmail.com
-GMAIL_CLIENT_ID=your_client_id
-GMAIL_CLIENT_SECRET=your_client_secret
-GMAIL_REFRESH_TOKEN=your_refresh_token
-```
-
-#### Option B: App Password (Quick Setup)
-1. Enable 2-Step Verification on Google account
-2. Generate App Password for "Mail"
-3. Configure in `.env`:
-```env
-GMAIL_USER=your_email@gmail.com
-GMAIL_APP_PASSWORD=your_16_char_password
-```
-
-## 🏗️ Architecture
-
-### System Flow Diagram
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│                        Incoming Call                          │
-└────────────────────────────┬─────────────────────────────────┘
-                             ▼
-┌──────────────────────────────────────────────────────────────┐
-│          Twilio Phone Number (Voice Webhook)                 │
-│                  POST /twilio/voice                          │
-└────────────────────────────┬─────────────────────────────────┘
-                             ▼
-┌──────────────────────────────────────────────────────────────┐
-│               Express Server (src/server.js)                 │
-│                    WebSocket Upgrade                         │
-└────────────────────────────┬─────────────────────────────────┘
-                             ▼
-┌──────────────────────────────────────────────────────────────┐
-│           Media Socket Handler (src/mediaSocket.js)          │
-│         Orchestrates Real-time Audio Processing              │
-└────────────┬───────────────┴───────────────┬─────────────────┘
-             ▼                               ▼
-┌─────────────────────────┐      ┌─────────────────────────────┐
-│   Deepgram (STT)        │      │    OpenAI GPT (LLM)         │
-│   Audio → Text          │─────▶│    Process & Respond        │
-└─────────────────────────┘      └──────────┬──────────────────┘
-                                            ▼
-                          ┌─────────────────────────────────────┐
-                          │     Function Calling Tools          │
-                          ├─────────────────────────────────────┤
-                          │ • capture_lead_info()               │
-                          │ • send_booking_sms()                │
-                          │ • end_call()                        │
-                          └──────────┬──────────────────────────┘
-                                     ▼
-              ┌──────────────────────┴──────────────────────┐
-              ▼                      ▼                      ▼
-    ┌──────────────────┐  ┌──────────────────┐  ┌──────────────────┐
-    │   Session Store  │  │   Twilio SMS     │  │   Gmail Email    │
-    │   (In-Memory)    │  │   Service        │  │   Service        │
-    └──────────────────┘  └──────────────────┘  └──────────────────┘
-```
-
-### Core Components
-
-| File | Purpose | Key Responsibilities |
-|------|---------|---------------------|
-| `src/server.js` | Express Server | HTTP endpoints, WebSocket upgrades, health checks |
-| `src/mediaSocket.js` | WebSocket Handler | Audio streaming, transcription coordination, response generation |
-| `src/llm.js` | AI Integration | OpenAI API, function calling, conversation management |
-| `src/prompts.js` | System Prompts | AI behavior, evaluation logic, response templates |
-| `src/session.js` | Session Manager | Call state, TTL cleanup, lead information storage |
-| `src/sendEmailGmail.js` | Email Service | Gmail API integration, summary formatting |
-| `src/sms.js` | SMS Service | Twilio messaging, booking link delivery |
-| `src/faqs.js` | Knowledge Base | Business-specific Q&A data |
-
-## 🔧 Development
-
-### Local Testing with ngrok
-
-```bash
-# Terminal 1: Start server
-npm run dev
-
-# Terminal 2: Create tunnel
-ngrok http 8080
-
-# Configure Twilio webhook:
-# Voice URL: https://xyz.ngrok.io/twilio/voice (POST)
-```
-
-### Available Commands
-
-| Command | Description |
-|---------|-------------|
-| `npm run dev` | Development server with hot-reload on port 8080 |
-| `npm run start` | Production server |
-| `npm install` | Install dependencies |
-
-### Debugging Guide
-
-- **Session Logs**: Look for `SESSION_*` prefixed logs
-- **Transcription**: Monitor `TRANSCRIPTION:` logs
-- **AI Responses**: Check `LLM RESPONSE:` entries
-- **WebSocket**: Verify connection status in logs
-- **Email/SMS**: Review delivery status messages
-
-## 📦 Deployment (Render)
-
-### Step-by-Step Render Deployment
-
-1. **Push to GitHub**
-```bash
-git push origin master
-```
-
-2. **Create Render Service**
-   - New → Web Service → Connect repo
-   - Runtime: Node
-   - Build: `npm i`
-   - Start: `npm run start`
-   - Instance: Starter ($7/month minimum)
-
-3. **Configure Environment**
-   - Add all `.env` variables in Render dashboard
-   - Set `PUBLIC_BASE_URL` to your Render URL
-   - Set `PUBLIC_WS_URL` to `wss://your-app.onrender.com/stream`
-
-4. **Configure Twilio**
-   - Voice webhook: `POST https://your-app.onrender.com/twilio/voice`
-   - Status callback (optional): `POST https://your-app.onrender.com/twilio/status`
-
-5. **Verify Deployment**
-   - Check health: `https://your-app.onrender.com/health`
-   - Make test call to Twilio number
-
-### Production Checklist
-
-- [ ] All environment variables configured
-- [ ] WebSocket support verified (Render enables by default)
-- [ ] Twilio webhooks properly configured
-- [ ] Gmail authentication tested
-- [ ] SMS delivery verified
-- [ ] Error tracking configured (optional: Sentry)
-- [ ] Monitoring setup (optional: DataDog, New Relic)
-
-## 🤖 AI Configuration
-
-### Customizing Behavior
-
-Edit `src/prompts.js` to modify:
-- Greeting messages and tone
-- Business information and policies
-- FAQ responses
-- Call handling rules
-- Lead qualification criteria
-
-### Function Calling Capabilities
-
-The AI can execute these functions dynamically:
-
-```javascript
-// Capture lead information
-capture_lead_info({
-  name: "John Doe",
-  email: "john@example.com",
-  company: "ABC Corp",
-  phone: "+1234567890",
-  intent: "Monthly bookkeeping services"
-})
-
-// Send SMS with booking link
-send_booking_sms({
-  to: "+1234567890"
-})
-
-// End call gracefully
-end_call()
-```
-
-## 🔒 Security Best Practices
-
-- **API Keys**: All stored as environment variables, never in code
-- **Gmail**: OAuth2 preferred over App Passwords
-- **Twilio**: Webhook validation should be enabled in production
-- **Logging**: No sensitive data logged (emails, phone numbers masked)
-- **Dependencies**: Regular updates with `npm audit`
-- **HTTPS**: Always use HTTPS in production
-- **Rate Limiting**: Consider implementing for API endpoints
-
-## 📊 Monitoring & Analytics
-
-### Key Metrics to Track
-
-| Metric | Description | Target |
-|--------|-------------|--------|
-| Call Volume | Daily/weekly incoming calls | Monitor trends |
-| Lead Capture Rate | % calls with successful lead capture | >60% |
-| Call Duration | Average conversation length | 2-5 minutes |
-| Response Time | AI response latency | <2 seconds |
-| Email Delivery | Success rate for summaries | >99% |
-| SMS Delivery | Success rate for booking links | >95% |
-
-### Logging Strategy
-
-```javascript
-// Structured logging format
-console.log('[COMPONENT] Event:', {
-  timestamp: new Date().toISOString(),
-  sessionId: session.id,
-  action: 'lead_captured',
-  details: { ... }
-});
-```
-
-## 🛠️ Troubleshooting
-
-### Common Issues & Solutions
-
-| Issue | Possible Cause | Solution |
-|-------|---------------|----------|
-| No audio transcription | Deepgram API key invalid | Verify API key and quota |
-| AI not responding | OpenAI rate limit | Check API usage and limits |
-| WebSocket fails | Firewall/proxy blocking | Verify WebSocket support |
-| Emails not sending | Gmail auth expired | Refresh OAuth token |
-| SMS failures | Invalid phone format | Ensure E.164 format (+1...) |
-| Call drops immediately | Webhook misconfigured | Check Twilio webhook URL |
-
-### Debug Commands
-
-```bash
-# Check server health
-curl https://your-app.onrender.com/health
-
-# View Render logs
-render logs --tail
-
-# Test WebSocket locally
-wscat -c ws://localhost:8080/stream
-```
-
-## 📚 API Documentation
-
-### Endpoints
-
-| Method | Path | Description |
-|--------|------|-------------|
-| POST | `/twilio/voice` | Twilio voice webhook |
-| POST | `/twilio/status` | Call status updates |
-| GET | `/health` | Health check |
-| WS | `/stream` | WebSocket for media |
-
-### WebSocket Protocol
-
-```javascript
-// Client → Server
-{
-  "event": "media",
-  "media": {
-    "payload": "base64_audio_data",
-    "timestamp": "123456789"
-  }
-}
-
-// Server → Client
-{
-  "event": "media",
-  "media": {
-    "payload": "base64_audio_response"
-  }
-}
-```
-
-## 🤝 Contributing
-
-1. Fork the repository
-2. Create feature branch: `git checkout -b feature/amazing-feature`
-3. Commit changes: `git commit -m 'Add amazing feature'`
-4. Push branch: `git push origin feature/amazing-feature`
-5. Open Pull Request
-
-### Development Standards
-
-- Follow JSDoc comment standards
-- Write descriptive commit messages
-- Add tests for new features
-- Update documentation
-- Follow existing code style
-
-## 📄 License
-
-Proprietary software for My Bookkeeping Pro. All rights reserved.
-
-## 👥 Support
-
-- **Documentation**: Review `ARCHITECTURE_DECISIONS.md`
-- **Session History**: Check `SESSION_NOTES.md`
-- **Common Issues**: See `TROUBLESHOOTING.md`
-- **Contact**: Development team
+# Voice AI intake assistant (mbp-ai-receptionist)
+
+A phone receptionist for a small service business. It answers inbound calls,
+holds a short spoken conversation, collects the caller's details one question at
+a time, texts a booking link, and emails a call summary.
+
+| | |
+|---|---|
+| **Problem it solves** | A small practice cannot answer every call while doing client work. This assistant answers the call, finds out who is calling and what they need, and gives the caller a clear next step (a booking link), so the owner gets a usable summary instead of a voicemail. |
+| **What I built** | I (Tyler Sparks) designed and built it for my own bookkeeping practice: the Express server, the Twilio media-stream and call-control flow, real-time transcription with Deepgram, the Claude conversation loop with tool calls, turn-taking and call-ending logic, the email and SMS follow-up, and the optional Postgres, HubSpot and notification hooks. |
+| **Status** | In use for my own business (not a client project). First version August 2025; moved to Anthropic Claude, Postgres and Docker in March 2026; dependency updates since. No call volume, success rate or revenue figures are claimed. |
+| **See it working** | Case study: <https://sparkssolutions.co/case-study-voice-ai-intake/> · Recorded demo call: _[DEMO LINK — to be added]_ |
+| **Run a demo** | [Boot it locally with placeholder keys](#1-boot-check-no-accounts-needed) (no accounts needed), or [place a real call](#2-real-call-demo-your-own-accounts) with your own Twilio, Deepgram and Anthropic keys. |
+| **Usage** | Source shared for review; no licence granted. See [Usage](#usage). |
 
 ---
 
-**Version**: 1.0.0  
-**Last Updated**: 2025-08-24  
-**Status**: Production Ready  
-**Deployment**: Render.com with auto-deploy from master branch
+## How a call works
+
+```
+Caller ──► Twilio number ──POST /twilio/voice──► Express server
+                                                    │  picks tenant by dialled number,
+                                                    │  checks business hours, starts recording
+                                                    ▼
+                                      Twilio Media Stream (WebSocket /stream)
+                                                    │  8 kHz μ-law audio
+                                                    ▼
+                                      Deepgram live speech-to-text (nova-3)
+                                                    │  interim + final transcripts,
+                                                    │  end-of-speech detection
+                                                    ▼
+                                      Anthropic Claude (messages API + tools)
+                                        tools: lead_capture · send_booking_sms · hang_up
+                                                    │
+                                                    ▼
+                         reply spoken through Twilio <Say> (POST /twilio/say)
+                                                    │
+                    after the call ─────────────────┼────────────────────────┐
+                                                    ▼                        ▼
+                                     Gmail summary email (nodemailer)   Postgres call + lead rows
+                                     SMS booking link (Twilio)          optional HubSpot contact/deal
+                                                                        optional lead notification webhook
+```
+
+What the code handles beyond "send audio to a model":
+
+- **Turn-taking.** Interim transcripts, speech-end delays tuned by content (a name or an
+  email address is treated as a complete answer), and guards so the assistant does not
+  talk over the caller or repeat itself.
+- **Call ending.** The closing line is sent with a pause before the hang-up, and timers
+  check that the call is still live before acting.
+- **Resilience.** Retries with backoff and a circuit breaker around outbound API calls,
+  rate limiting on the inbound call webhook, Twilio signature validation on every Twilio
+  webhook, and a voicemail route
+  (`/twilio/fallback`) to set as Twilio's fallback URL when the main voice webhook fails.
+- **Multi-tenant routing.** The dialled number selects the business name, booking link,
+  business hours and FAQ set (`src/tenants.js`).
+- **Prompt red-teaming.** `tests/adversarial_tester.py` probes a copy of the system prompt
+  with social-engineering attacks and can iteratively harden it (it uses Google Gemini as the
+  evaluator).
+
+## Stack
+
+Taken from `package.json` and `src/`:
+
+| Part | Used for |
+|---|---|
+| Node.js 22, Express 4, `ws` | HTTP webhooks and the Twilio media-stream WebSocket |
+| `twilio` | Voice webhooks, TwiML, call control, SMS, call recording |
+| `@deepgram/sdk` | Real-time speech-to-text |
+| `@anthropic-ai/sdk` | Conversation and tool calls (default model `claude-sonnet-4-6`, set by `ANTHROPIC_MODEL`) |
+| `nodemailer` | Call-summary email through Gmail (OAuth2 or app password) |
+| `pg` | Call and lead history in Postgres; falls back to memory when `DATABASE_URL` is unset |
+| HubSpot v3 API (plain `fetch`) | Optional contact and deal creation |
+| Docker, docker-compose | App container plus Postgres 17 |
+
+**History.** The first version (August 2025) used OpenAI (`openai` ^4.53.0 in
+`package.json`) and was deployed on Render. Commit `4b165a8` (March 2026) moved the
+conversation to Anthropic Claude and added HubSpot, Postgres and Docker. Notes written
+during the August 2025 work are kept in [`docs/history/`](docs/history/); they describe
+that earlier version.
+
+## Run a demo
+
+### 1. Boot check (no accounts needed)
+
+This starts the real server with placeholder keys. No call can be placed, but you can
+see it start, answer the health check, and reject an unsigned Twilio webhook.
+
+```bash
+git clone https://github.com/tylersp7/mbp-ai-receptionist.git
+cd mbp-ai-receptionist
+npm ci
+
+PORT=8080 \
+TWILIO_ACCOUNT_SID=ACtest00000000000000000000000000000 TWILIO_AUTH_TOKEN=demo \
+TWILIO_VOICE_NUMBER=+15555555555 TWILIO_MESSAGING_FROM=+15555555555 \
+DEEPGRAM_API_KEY=demo ANTHROPIC_API_KEY=demo \
+GMAIL_USER=demo@example.com GMAIL_APP_PASSWORD=demo EMAIL_TO=demo@example.com \
+PUBLIC_BASE_URL=https://example.invalid PUBLIC_WS_URL=wss://example.invalid/stream \
+node src/server.js
+```
+
+In a second terminal:
+
+```bash
+curl -s localhost:8080/health
+curl -s -o /dev/null -w '%{http_code}\n' -X POST localhost:8080/twilio/voice
+```
+
+The first returns `{"status":"healthy", ...}`. The second returns `403`, because the
+request has no Twilio signature. CI runs a similar boot check on pushes and pull
+requests (`.github/workflows/ci.yml`).
+
+### 2. Real call demo (your own accounts)
+
+You need a Twilio number with voice and SMS, a Deepgram key, an Anthropic key, a Gmail
+account for sending, and a public HTTPS URL (for example from `ngrok http 8080`).
+
+```bash
+cp .env.example .env      # fill in your own values
+npm run dev               # or: docker compose up --build
+```
+
+Set `PUBLIC_BASE_URL` and `PUBLIC_WS_URL` (`wss://<your-host>/stream`) to your public
+URL. In the Twilio console, set the number's voice webhook to
+`POST https://<your-host>/twilio/voice`, then call the number. The assistant greets
+you, asks for your name, contact details and what you need, can text you the booking
+link, and emails a summary to `EMAIL_TO` after the call.
+
+To route a second number to a second business profile, set `SBS_TWILIO_NUMBER` (see
+`src/tenants.js`).
+
+**Recording.** Calls are recorded (dual channel) by default. Set `ENABLE_RECORDING=false`
+to turn this off, and check the recording-consent rules that apply to your callers before
+leaving it on.
+
+### 3. Prompt red-team harness (optional)
+
+```bash
+pip install google-genai
+GEMINI_API_KEY=... python tests/adversarial_tester.py test --attacks standard
+```
+
+## Configuration
+
+All settings are environment variables; `.env.example` lists them with placeholder
+values. The server exits at start-up if any of these are missing: `PUBLIC_BASE_URL`,
+`PUBLIC_WS_URL`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `DEEPGRAM_API_KEY`,
+`ANTHROPIC_API_KEY`, `GMAIL_USER`, `EMAIL_TO`.
+
+Commonly changed optional settings: `ANTHROPIC_MODEL`, `ANTHROPIC_MAX_TOKENS`,
+`TTS_VOICE`, `GMAIL_APP_PASSWORD` (or the three `GMAIL_` OAuth2 values), `DATABASE_URL`,
+`HUBSPOT_ACCESS_TOKEN`, `NOTIFICATION_WEBHOOK_URL`, `BOOKING_URL`, `ENABLE_RECORDING` and
+`SBS_TWILIO_NUMBER`. Turn-taking timers (`SPEECH_END_DELAY_MS`, `REPLY_IDLE_MS` and
+others) are read in `src/mediaSocket.js` and `src/session.js`.
+
+The business name, receptionist name, business hours and FAQ set come from the tenant
+entry in `src/tenants.js`, not from an environment variable. Edit that file to change
+what callers hear.
+
+## Endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/twilio/voice` | Inbound call webhook; starts the media stream |
+| WS | `/stream` | Twilio media stream (audio in) |
+| POST | `/twilio/say` | TwiML for the next spoken reply |
+| POST | `/twilio/hangup` | TwiML to end the call |
+| POST | `/twilio/fallback`, `/twilio/fallback-complete` | Voicemail fallback (set as Twilio's fallback URL) |
+| POST | `/twilio/recording-status` | Saves the recording URL when Twilio finishes it |
+| GET | `/api/analytics` | Call stats and recent calls with caller details (Postgres, or memory without it). The app has no auth on it: block it at the proxy or keep it on a private network |
+| GET | `/health` | Health and memory stats |
+
+All `/twilio/*` routes check the `X-Twilio-Signature` header.
+
+## Repository layout
+
+```
+src/server.js           Express app, routes, WebSocket upgrade, graceful shutdown
+src/twilioWebhook.js    Inbound call: tenant, business hours, recording, stream start
+src/mediaSocket.js      Per-call orchestration: Deepgram, turn-taking, Claude, follow-up
+src/llm.js              Claude messages + tool calls (lead_capture, send_booking_sms, hang_up)
+src/prompts.js          System prompt and conversation rules
+src/session.js          In-memory call state with TTL cleanup
+src/tenants.js          Number-to-business routing and business hours
+src/sendEmailGmail.js   Summary email
+src/sms.js              Booking-link SMS
+src/db.js               Postgres persistence (memory fallback)
+src/hubspot.js          Optional CRM sync
+src/utils/              Retry, circuit breaker, rate limiter, sanitizer, Twilio signature check
+tests/                  Prompt red-team harness (Python)
+docs/history/           Notes from the August 2025 (OpenAI) version
+```
+
+## Known limits
+
+- No unit test suite. CI checks syntax, `npm audit`, and that the server boots.
+- Speech is synthesised with Twilio `<Say>`; there is no streaming text-to-speech yet.
+- Call state is in memory, so one instance handles a call from start to finish.
+
+## Usage
+
+Source shared for review; no licence granted. You may read the code to evaluate the
+work. Copying, redistribution or use in other projects needs written permission.
