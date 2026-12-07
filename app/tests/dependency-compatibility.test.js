@@ -65,6 +65,9 @@ function child(body, environment = {}) {
   return JSON.parse(lines[0].slice(7));
 }
 
+// Prove inherited denial before registering tests or resolving/loading dependencies.
+child("console.log('RESULT ' + JSON.stringify({ networkDenied: true }))");
+
 function versionAt(parent, name) {
   let directory = dirname(parent.resolve(name));
   for (;;) {
