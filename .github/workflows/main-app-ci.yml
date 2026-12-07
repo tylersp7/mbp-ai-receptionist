@@ -1,0 +1,57 @@
+name: Main app CI
+
+'on':
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  portable-install-audit-syntax:
+    name: Portable Node 22 checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - name: Check out exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Set up Node 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Verify source and runtime
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          [[ "$EXPECTED_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
+          git rev-parse HEAD
+          node --version
+          npm --version
+      - name: Install locked dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Audit high and critical advisories
+        run: npm audit --audit-level=high --ignore-scripts
+      - name: Check tracked JavaScript syntax without startup
+        run: |
+          file_list="$RUNNER_TEMP/main-app-js-files"
+          git ls-files -z -- src tests > "$file_list"
+          checked=0
+          while IFS= read -r -d '' source_file; do
+            if [[ "$source_file" == *.js ]]; then
+              node --check "$source_file"
+              checked=$((checked + 1))
+            fi
+          done < "$file_list"
+          test "$checked" -gt 0
+          printf 'Checked %s JavaScript files\n' "$checked"
