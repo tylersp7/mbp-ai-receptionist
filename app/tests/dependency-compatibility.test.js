@@ -6,6 +6,28 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
+// Explicit gate: node tests/dependency-compatibility.test.js --sandboxed-contracts
+// Ordinary discovery records a skip; only the explicit command is compatibility proof.
+const gateFlag = '--sandboxed-contracts';
+if (process.argv.includes(gateFlag)) {
+  assert.match(process.version, /^v22\./);
+  const run = spawnSync('/usr/bin/sandbox-exec', [
+    '-p', '(version 1) (allow default) (deny network*)', process.execPath,
+    '--test', '--test-concurrency=1', fileURLToPath(import.meta.url)
+  ], {
+    env: { PATH: '/usr/bin:/bin', NODE_ENV: 'test', RECEPTIONIST_CONTRACT_GATE: '1' },
+    timeout: 60000, maxBuffer: 4 * 1024 * 1024, encoding: 'utf8'
+  });
+  if (run.stdout) process.stdout.write(run.stdout);
+  if (run.stderr) process.stderr.write(run.stderr);
+  assert.equal(run.error, undefined, run.error?.message);
+  assert.equal(run.signal, null, 'sandboxed gate must finish within its deadline');
+  assert.equal(run.status, 0, 'sandboxed compatibility gate failed');
+} else if (process.env.RECEPTIONIST_CONTRACT_GATE !== '1') {
+  test('dependency compatibility requires its explicit sandboxed entry point', {
+    skip: 'Run node tests/dependency-compatibility.test.js --sandboxed-contracts on Node 22'
+  }, () => {});
+} else {
 const root = fileURLToPath(new URL('../', import.meta.url));
 const load = createRequire(join(root, 'package.json'));
 
@@ -424,3 +446,5 @@ try {
 `);
   assert.equal(result.bypass, true);
 });
+
+}
