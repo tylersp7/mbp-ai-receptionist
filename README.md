@@ -7,8 +7,8 @@ a time, texts a booking link, and emails a call summary.
 | | |
 |---|---|
 | **Problem it solves** | A small practice cannot answer every call while doing client work. This assistant answers the call, finds out who is calling and what they need, and gives the caller a clear next step (a booking link), so the owner gets a usable summary instead of a voicemail. |
-| **What I built** | Tyler Sparks designed and built it for his own bookkeeping practice: the Express server, the Twilio media-stream and call-control flow, real-time transcription with Deepgram, the Claude conversation loop with tool calls, turn-taking and call-ending logic, the email and SMS follow-up, and the optional Postgres, HubSpot and notification hooks. |
-| **Status** | Deployed and running for my own business (not a client project). First version August 2025; moved to Anthropic Claude, Postgres and Docker in March 2026; dependency updates since. No call volume, success rate or revenue figures are claimed. |
+| **What I built** | I (Tyler Sparks) designed and built it for my own bookkeeping practice: the Express server, the Twilio media-stream and call-control flow, real-time transcription with Deepgram, the Claude conversation loop with tool calls, turn-taking and call-ending logic, the email and SMS follow-up, and the optional Postgres, HubSpot and notification hooks. |
+| **Status** | In use for my own business (not a client project). First version August 2025; moved to Anthropic Claude, Postgres and Docker in March 2026; dependency updates since. No call volume, success rate or revenue figures are claimed. |
 | **See it working** | Case study: <https://sparkssolutions.co/case-study-voice-ai-intake/> · Recorded demo call: _[DEMO LINK — to be added]_ |
 | **Run a demo** | [Boot it locally with placeholder keys](#1-boot-check-no-accounts-needed) (no accounts needed), or [place a real call](#2-real-call-demo-your-own-accounts) with your own Twilio, Deepgram and Anthropic keys. |
 | **Usage** | Source shared for review; no licence granted. See [Usage](#usage). |
@@ -47,15 +47,16 @@ What the code handles beyond "send audio to a model":
 - **Turn-taking.** Interim transcripts, speech-end delays tuned by content (a name or an
   email address is treated as a complete answer), and guards so the assistant does not
   talk over the caller or repeat itself.
-- **Call ending.** The goodbye is spoken in full before the line hangs up, and timers check
-  that the call is still live before acting.
-- **Resilience.** Retries with backoff, a circuit breaker and rate limiting around external
-  calls, Twilio signature validation on every Twilio webhook, and a voicemail route
+- **Call ending.** The closing line is sent with a pause before the hang-up, and timers
+  check that the call is still live before acting.
+- **Resilience.** Retries with backoff and a circuit breaker around outbound API calls,
+  rate limiting on the inbound call webhook, Twilio signature validation on every Twilio
+  webhook, and a voicemail route
   (`/twilio/fallback`) to set as Twilio's fallback URL when the main voice webhook fails.
 - **Multi-tenant routing.** The dialled number selects the business name, booking link,
   business hours and FAQ set (`src/tenants.js`).
-- **Prompt red-teaming.** `tests/adversarial_tester.py` probes the system prompt with
-  social-engineering attacks and can iteratively harden it (it uses Google Gemini as the
+- **Prompt red-teaming.** `tests/adversarial_tester.py` probes a copy of the system prompt
+  with social-engineering attacks and can iteratively harden it (it uses Google Gemini as the
   evaluator).
 
 ## Stack
@@ -72,7 +73,6 @@ Taken from `package.json` and `src/`:
 | `pg` | Call and lead history in Postgres; falls back to memory when `DATABASE_URL` is unset |
 | HubSpot v3 API (plain `fetch`) | Optional contact and deal creation |
 | Docker, docker-compose | App container plus Postgres 17 |
-| `@sentry/node` (dev dependency) | Optional error tracking |
 
 **History.** The first version (August 2025) used OpenAI (`openai` ^4.53.0 in
 `package.json`) and was deployed on Render. Commit `4b165a8` (March 2026) moved the
@@ -109,8 +109,8 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST localhost:8080/twilio/voice
 ```
 
 The first returns `{"status":"healthy", ...}`. The second returns `403`, because the
-request has no Twilio signature. CI runs a similar boot check on every push
-(`.github/workflows/ci.yml`).
+request has no Twilio signature. CI runs a similar boot check on pushes and pull
+requests (`.github/workflows/ci.yml`).
 
 ### 2. Real call demo (your own accounts)
 
@@ -149,11 +149,15 @@ values. The server exits at start-up if any of these are missing: `PUBLIC_BASE_U
 `PUBLIC_WS_URL`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `DEEPGRAM_API_KEY`,
 `ANTHROPIC_API_KEY`, `GMAIL_USER`, `EMAIL_TO`.
 
-Optional: `ANTHROPIC_MODEL`, `ANTHROPIC_MAX_TOKENS`, `DEEPGRAM_MODEL`, `TTS_VOICE`,
-`GMAIL_APP_PASSWORD` or `GMAIL_CLIENT_ID`/`GMAIL_CLIENT_SECRET`/`GMAIL_REFRESH_TOKEN`,
-`DATABASE_URL`, `HUBSPOT_ACCESS_TOKEN`, `NOTIFICATION_WEBHOOK_URL`, `BUSINESS_NAME`,
-`BOOKING_URL`, `ENABLE_RECORDING`, `SBS_TWILIO_NUMBER`, and the timer and limit
-settings in `src/config.js`.
+Commonly changed optional settings: `ANTHROPIC_MODEL`, `ANTHROPIC_MAX_TOKENS`,
+`TTS_VOICE`, `GMAIL_APP_PASSWORD` (or the three `GMAIL_` OAuth2 values), `DATABASE_URL`,
+`HUBSPOT_ACCESS_TOKEN`, `NOTIFICATION_WEBHOOK_URL`, `BOOKING_URL`, `ENABLE_RECORDING` and
+`SBS_TWILIO_NUMBER`. Turn-taking timers (`SPEECH_END_DELAY_MS`, `REPLY_IDLE_MS` and
+others) are read in `src/mediaSocket.js` and `src/session.js`.
+
+The business name, receptionist name, business hours and FAQ set come from the tenant
+entry in `src/tenants.js`, not from an environment variable. Edit that file to change
+what callers hear.
 
 ## Endpoints
 
@@ -165,7 +169,7 @@ settings in `src/config.js`.
 | POST | `/twilio/hangup` | TwiML to end the call |
 | POST | `/twilio/fallback`, `/twilio/fallback-complete` | Voicemail fallback (set as Twilio's fallback URL) |
 | POST | `/twilio/recording-status` | Saves the recording URL when Twilio finishes it |
-| GET | `/api/analytics` | Call stats and recent calls with caller details, from Postgres. The app has no auth on it: block it at the proxy or keep it on a private network |
+| GET | `/api/analytics` | Call stats and recent calls with caller details (Postgres, or memory without it). The app has no auth on it: block it at the proxy or keep it on a private network |
 | GET | `/health` | Health and memory stats |
 
 All `/twilio/*` routes check the `X-Twilio-Signature` header.
