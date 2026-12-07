@@ -232,20 +232,23 @@ async function parse(type, text) {
   return done;
 }
 const json = await parse('application/json', JSON.stringify({ CallSid: 'fictional-call', nested: { ok: true } }));
-assert.equal(json.error, undefined); assert.equal(json.body.nested.ok, true);
+assert.equal(json.error, undefined); assert.deepEqual(json.body, { CallSid: 'fictional-call', nested: { ok: true } });
 const form = await parse('application/x-www-form-urlencoded', 'CallSid=fictional-call&From=%2B15555550123');
-assert.equal(form.error, undefined); assert.equal(form.body.From, '+15555550123');
+const expectedFields = { CallSid: 'fictional-call', From: '+15555550123' };
+assert.equal(form.error, undefined); assert.deepEqual(form.body, expectedFields);
 const bad = await parse('application/json', '{'); assert.equal(bad.error.type, 'entity.parse.failed');
 const path = '/twilio/voice';
-const signature = twilio.getExpectedTwilioSignature(process.env.TWILIO_AUTH_TOKEN, process.env.PUBLIC_BASE_URL + path, form.body);
-function check(value) {
+const signature = twilio.getExpectedTwilioSignature(process.env.TWILIO_AUTH_TOKEN, process.env.PUBLIC_BASE_URL + path, expectedFields);
+function check(value, fields = form.body) {
   let next = 0, status;
   const response = { status(code) { status = code; return this; }, send() { return this; } };
-  validateTwilioSignature({ originalUrl: path, body: form.body,
+  validateTwilioSignature({ originalUrl: path, body: fields,
     headers: value ? { 'x-twilio-signature': value } : {} }, response, () => next++);
   return { next, status };
 }
 assert.deepEqual(check(signature), { next: 1, status: undefined });
+assert.deepEqual(check(signature, { From: expectedFields.From }), { next: 0, status: 403 });
+assert.deepEqual(check(signature, { ...form.body, CallSid: 'different-call' }), { next: 0, status: 403 });
 assert.deepEqual(check('invalid-signature'), { next: 0, status: 403 });
 assert.deepEqual(check(undefined), { next: 0, status: 403 });
 console.log('RESULT ' + JSON.stringify({ valid: true, invalid: bad.error.type }));
@@ -332,4 +335,88 @@ assert.equal((await rejected).code, 'WS_ERR_INVALID_OPCODE');
 console.log('RESULT ' + JSON.stringify({ messages: messages.length, ping: pings.length, close: close.code, invalidRejected: true }));
 `);
   assert.equal(result.invalidRejected, true);
+});
+
+test('Twilio Axios HTTPS proxy, CONNECT and NO_PROXY paths use only an in-memory native wire', () => {
+  const result = child(`
+import https from 'node:https';
+import tls from 'node:tls';
+import { Duplex, Writable, PassThrough } from 'node:stream';
+import { createRequire } from 'node:module';
+const require = createRequire(process.cwd() + '/package.json');
+const requests = [], connects = [], upgrades = [];
+class Socket extends Duplex {
+  _read() {}
+  _write(data, encoding, done) {
+    connects.at(-1).wire += data.toString(); done();
+    queueMicrotask(() => this.push(Buffer.from('HTTP/1.1 200 Connection Established\\r\\n\\r\\n')));
+  }
+  setKeepAlive() { return this; }
+  setNoDelay() { return this; }
+  setTimeout() { return this; }
+}
+const original = { connect: net.connect, tls: tls.connect, request: https.request };
+net.connect = options => { connects.push({ host: options.host, port: options.port, wire: '' }); return new Socket(); };
+tls.connect = options => { upgrades.push(options.servername); return options.socket; };
+https.request = (options, callback) => {
+  const record = { host: options.hostname, headers: { ...options.headers },
+    proxy: typeof options.agent?.callback === 'function' };
+  requests.push(record);
+  const request = new Writable({ autoDestroy: false, write(data, encoding, done) { done(); },
+    final(done) {
+      const ready = record.proxy ? options.agent.callback(request, {
+        host: options.hostname, port: Number(options.port || 443), secureEndpoint: true
+      }).then(socket => { request.socket = socket; request.emit('socket', socket); }) : Promise.resolve();
+      ready.then(() => {
+        done(); queueMicrotask(() => {
+          const response = new PassThrough(); response.statusCode = 200;
+          response.headers = { 'content-type': 'application/json' }; response.req = request; request.res = response;
+          callback(response); response.end('{"ok":true}');
+        });
+      }, error => { done(error); });
+    } });
+  request.setHeader = (name, value) => { record.headers[name] = value; };
+  request.removeHeader = name => { delete record.headers[name]; };
+  request.getHeader = name => record.headers[name];
+  request.setTimeout = () => request;
+  request.setNoDelay = () => request;
+  request.setSocketKeepAlive = () => request;
+  request.abort = () => request.destroy();
+  return request;
+};
+try {
+  const RequestClient = require('twilio/lib/base/RequestClient');
+  const target = 'https://origin.fixture.invalid/resource';
+  const proxy = 'http://synthetic-user:synthetic-password@proxy.fixture.invalid:3128';
+  process.env.HTTPS_PROXY = proxy;
+  const client = new RequestClient({ timeout: 1000 });
+  // No custom Axios transport and no proxy:false here: exercise the changed
+  // environment-proxy selector and the real HttpsProxyAgent CONNECT parser.
+  assert.equal((await client.axios.get(target)).data.ok, true);
+  assert.equal(requests.at(-1).proxy, true);
+  assert.equal(connects.at(-1).host, 'proxy.fixture.invalid');
+  assert.equal(connects.at(-1).port, 3128);
+  assert.match(connects.at(-1).wire, /^CONNECT origin\\.fixture\\.invalid:443 HTTP\\/1\\.1/);
+  assert.ok(connects.at(-1).wire.includes('Proxy-Authorization: Basic ' + Buffer.from('synthetic-user:synthetic-password').toString('base64')));
+  assert.equal(upgrades.at(-1), 'origin.fixture.invalid');
+  assert.equal(Object.keys(requests.at(-1).headers).some(name => name.toLowerCase() === 'proxy-authorization'), false);
+  const beforeBypass = connects.length;
+  process.env.NO_PROXY = 'origin.fixture.invalid';
+  assert.equal((await client.axios.get(target)).data.ok, true);
+  assert.equal(requests.at(-1).proxy, false); assert.equal(connects.length, beforeBypass);
+  // The unchanged SDK's request() explicitly disables Axios env proxying.
+  delete process.env.NO_PROXY;
+  assert.equal((await client.request({ method: 'GET', uri: target, headers: {} })).statusCode, 200);
+  assert.equal(requests.at(-1).proxy, false); assert.equal(connects.length, beforeBypass);
+  // Its existing HTTP_PROXY constructor path owns its own tunnel instead.
+  process.env.HTTP_PROXY = proxy;
+  const sdkProxy = new RequestClient({ timeout: 1000 });
+  assert.equal((await sdkProxy.request({ method: 'GET', uri: target, headers: {} })).statusCode, 200);
+  assert.equal(requests.at(-1).proxy, true); assert.equal(connects.length, beforeBypass + 1);
+  assert.equal(upgrades.at(-1), 'origin.fixture.invalid');
+  assert.ok(requests.every(request => request.host === 'origin.fixture.invalid'));
+  console.log('RESULT ' + JSON.stringify({ proxied: 2, bypass: true, sdkExplicitProxyPolicy: true }));
+} finally { net.connect = original.connect; tls.connect = original.tls; https.request = original.request; }
+`);
+  assert.equal(result.bypass, true);
 });
